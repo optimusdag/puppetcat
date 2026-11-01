@@ -42,6 +42,9 @@ pub fn clamp_speed(speed: f64) -> f64 {
 pub struct AudioClip {
     /// The media file.
     pub path: std::path::PathBuf,
+    /// Which of the file's audio streams plays (n-th in file order); the
+    /// file's default when `None`.
+    pub track: Option<u32>,
     /// Where the clip sits on the timeline, in seconds.
     pub start: f64,
     /// How long it runs on the timeline, in seconds.
@@ -335,10 +338,8 @@ pub fn mix_to_file_from(
         let path = clip.path.as_path();
         let mut input =
             ffmpeg::format::input(path).map_err(|error| ffi::fail("open", path, error))?;
-        let stream = input
-            .streams()
-            .best(ffmpeg::media::Type::Audio)
-            .ok_or_else(|| Error::NoAudioStream {
+        let stream =
+            ffi::audio_stream_of(&input, clip.track).ok_or_else(|| Error::NoAudioStream {
                 path: path.to_path_buf(),
             })?;
         let stream_index = stream.index();
@@ -742,6 +743,7 @@ mod tests {
     fn clip(path: &str) -> AudioClip {
         AudioClip {
             path: path.into(),
+            track: None,
             start: 0.0,
             duration: 2.0,
             source_start: 0.0,

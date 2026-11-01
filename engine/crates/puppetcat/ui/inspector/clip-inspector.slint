@@ -533,8 +533,13 @@ export component AudioPanel inherits VerticalLayout {
     property <float> level;
     property <float> fade-in;
     property <float> fade-out;
+    /// Held here, not bound straight to the selection: a Select writes its own
+    /// `current` when picked, which would cut a direct binding and leave the
+    /// next clip showing the last pick.
+    property <int> audio-track;
 
     function seed() {
+        root.audio-track = root.selected.audio-track;
         root.level = InspectorFmt.to-decibels(root.selected.volume);
         root.fade-in = root.selected.fade-in;
         root.fade-out = root.selected.fade-out;
@@ -565,6 +570,22 @@ export component AudioPanel inherits VerticalLayout {
             changed(v) => {
                 root.set(ClipField.volume, InspectorFmt.from-decibels(v));
                 root.commit();
+            }
+        }
+    }
+
+    if root.selected.audio-tracks.length > 1: Section {
+        track := SectionHeader {
+            title: "Track";
+            collapsible: true;
+            summary: root.selected.audio-tracks[Math.max(0, Math.min(root.selected.audio-track, root.selected.audio-tracks.length - 1))];
+        }
+        if track.open: Row {
+            label: "Audio";
+            Select {
+                options: root.selected.audio-tracks;
+                current <=> root.audio-track;
+                changed(index) => { root.set(ClipField.audio-track, index); root.commit(); }
             }
         }
     }

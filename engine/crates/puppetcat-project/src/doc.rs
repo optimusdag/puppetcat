@@ -273,10 +273,12 @@ fn read_clips(raw: Option<&Value>, tracks: &[Track], media: &[MediaItem]) -> Vec
                     .tidy()
                 }),
                 preserve_pitch: flag(entry.get("preservePitch"), true),
+                audio_track: opt_u32(entry.get("audioTrack")),
                 filters: read_filters(entry.get("filters")),
                 video_effects: read_filters(entry.get("videoEffects")),
                 muted: flag(entry.get("muted"), false).then_some(true),
                 detached_from: opt_string(entry.get("detachedFrom")),
+                group_id: opt_string(entry.get("groupId")),
                 transition_in: entry.get("transitionIn").and_then(|transition| {
                     Some(Transition {
                         id: transition.get("id")?.as_str()?.to_owned(),

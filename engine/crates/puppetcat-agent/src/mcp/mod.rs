@@ -105,6 +105,14 @@ pub struct AddFadeToBlackParams {
     pub shift_free_markers: Option<bool>,
 }
 
+/// Parameters for `get_audio_tracks`.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioTracksParams {
+    /// The bin item whose file to inspect.
+    pub media_id: String,
+}
+
 /// Parameters for `analyze_audio`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -667,7 +675,9 @@ pub struct ApplyRawCommandParams {
     /// `{"op": "addClip", "mediaId": "m1", "trackId": "t1", "start": 2.0}`.
     /// Covers every operation, including the ones with no dedicated tool:
     /// `removeMedia`, `setMediaPlaceholder`, `fillSlot`, `setClipSpeedCurve`,
-    /// `setClipAnimation`, `detachAudio`, `reattachAudio`, `addLayerClip`,
+    /// `setClipAnimation`, `detachAudio`, `reattachAudio`, `groupClips` {clipIds}
+    /// (clips then move, trim, split and delete together; `groupId` on each
+    /// clip says which group it is in) and `ungroupClips` {clipIds}, `addLayerClip`,
     /// `removeTrack`, `renameTrack`, `addTimeline`, `removeTimeline`,
     /// `renameTimeline`, `selectTimeline`, `moveTimeline`, `addFont`,
     /// `removeFont`, and `batch` (`{"op": "batch", "commands": [...]}`, any
@@ -908,6 +918,21 @@ impl PuppetCatAgentServer {
             .get_state()
             .map_err(to_mcp_err)
             .and_then(|view| ok_json(&view))
+    }
+
+    #[tool(
+        description = "List the audio tracks inside a media item's file, in file order, with codec, channels, sample rate and any language/title the container states. A file with several (languages, commentary, separate mics) lets each clip pick one: set `audioTrack` (0-based index into this list) with `update_clip`; omit or null for the file's default."
+    )]
+    async fn get_audio_tracks(
+        &self,
+        Parameters(params): Parameters<AudioTracksParams>,
+    ) -> Result<CallToolResult, McpError> {
+        let engine = self.engine.clone();
+        let tracks = tokio::task::spawn_blocking(move || engine.audio_tracks(&params.media_id))
+            .await
+            .map_err(|error| to_mcp_err(format!("probe task panicked: {error}")))?
+            .map_err(to_mcp_err)?;
+        ok_json(&tracks)
     }
 
     #[tool(

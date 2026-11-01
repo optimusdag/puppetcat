@@ -9,6 +9,8 @@
 // happens to draw it first makes the import graph say something untrue about
 // who owns it.
 
+import { Glyph } from "../icons.slint";
+
 /// Wider than MediaKind: a title has no file behind it, it *is* its content,
 /// and a filter has no file either — it is a preset dragged from the library's
 /// Filters page that covers a span of time and treats whatever plays under it,
@@ -96,8 +98,12 @@ export struct ClipData {
     /// seconds of timeline occupied
     duration: float,
     selected: bool,
-    /// at least one video effect is live: draws the `fx` chip in the header
-    fx: bool,
+    /// What has been done to the clip, as header icons left to right: effects,
+    /// a group, detached sound, a chosen audio track, a changed speed, and so
+    /// on. A clip straight from the bin has none.
+    badges: [Glyph],
+    /// The same, in words, for the tooltip: "Grouped, Audio track 2".
+    badge-tip: string,
     /// there is a transition on the cut into this clip
     transition-in: bool,
     /// seconds of audio ramp at each end; zero for none
@@ -167,7 +173,7 @@ export enum TextAlignment { left, center, right }
 /// one per control.
 export enum ClipField {
     scale, offset-x, offset-y, rotation, opacity,
-    volume, speed, preserve-pitch, speed-curve, reverse, fade-in, fade-out,
+    volume, audio-track, speed, preserve-pitch, speed-curve, reverse, fade-in, fade-out,
     anim-in, anim-out, anim-combo, anim-in-duration, anim-out-duration,
     flip-h, flip-v, blend, crop-left, crop-top, crop-right, crop-bottom,
     font-size, font-weight, italic, text-opacity, align,
@@ -204,6 +210,10 @@ export struct SelectedClipData {
     // sound — everything but a still
     /// linear gain; the fader works in decibels and converts
     volume: float,
+    /// The file's audio tracks as labels, in file order, and which one this
+    /// clip plays. Fewer than two and there is nothing to choose.
+    audio-tracks: [string],
+    audio-track: int,
     speed: float,
     preserve-pitch: bool,
     /// Which preset shape the speed curve is: -1 for a constant rate, the

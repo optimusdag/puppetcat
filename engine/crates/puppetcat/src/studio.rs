@@ -623,6 +623,8 @@ pub struct Studio {
     media_filter: MediaFilter,
     /// Decoded art by media id, and the ids a worker is decoding for.
     pub peaks: HashMap<String, Arc<Peaks>>,
+    /// Audio track labels by media id, in file order; filled with the art.
+    pub audio_tracks: HashMap<String, Vec<String>>,
     pub thumbs: HashMap<String, slint::Image>,
     /// Filmstrips by media id: the picture, how many frames are in it, one
     /// frame's width and the strip's height, in the picture's own pixels.
@@ -1037,6 +1039,7 @@ impl Studio {
             media_selected: HashSet::new(),
             media_filter: MediaFilter::All,
             peaks: HashMap::new(),
+            audio_tracks: HashMap::new(),
             thumbs: HashMap::new(),
             strips: HashMap::new(),
             art_pending: HashSet::new(),
@@ -1403,6 +1406,7 @@ impl Studio {
                 speed: piece.speed,
                 preserve_pitch: piece.preserve_pitch,
                 chain: piece.filter_chain,
+                audio_track: piece.track,
             })
             .collect();
         self.host
@@ -1718,7 +1722,8 @@ impl Studio {
                     && (!self.thumbs.contains_key(&item.id) || !self.strips.contains_key(&item.id));
                 let needs_peaks = (item.kind == model::MediaKind::Audio || item.has_audio)
                     && !self.peaks.contains_key(&item.id);
-                needs_thumb || needs_peaks
+                let needs_tracks = item.has_audio && !self.audio_tracks.contains_key(&item.id);
+                needs_thumb || needs_peaks || needs_tracks
             })
             .map(|item| {
                 (
@@ -1748,6 +1753,9 @@ impl Studio {
                             height: frame.height() as i32,
                         };
                         studio.strips.insert(art.id.clone(), strip);
+                    }
+                    if let Some(tracks) = art.audio_tracks {
+                        studio.audio_tracks.insert(art.id.clone(), tracks);
                     }
                     if let Some(peaks) = art.peaks {
                         studio.peaks.insert(art.id.clone(), peaks);
@@ -2300,6 +2308,8 @@ impl Studio {
         } else {
             vec![id.to_owned()]
         };
+        // A group travels as one: its other members ride the drag too.
+        let moving = puppetcat_project::commands::group_members(self.timeline(), &moving);
         let origins = moving
             .iter()
             .filter_map(|clip_id| {
@@ -2557,6 +2567,7 @@ impl Studio {
                 clip.speed = speed;
             }
             ClipField::PreservePitch => clip.preserve_pitch = value != 0.0,
+            ClipField::AudioTrack => clip.audio_track = Some(value.max(0.0) as u32),
             ClipField::Reverse => clip.reverse = value != 0.0,
             ClipField::FlipH => clip.flip_h = value != 0.0,
             ClipField::FlipV => clip.flip_v = value != 0.0,
@@ -2766,6 +2777,9 @@ impl Studio {
         }
         if after.preserve_pitch != before.preserve_pitch {
             patch.preserve_pitch = Some(after.preserve_pitch);
+        }
+        if after.audio_track != before.audio_track {
+            patch.audio_track = Some(after.audio_track);
         }
         if after.reverse != before.reverse {
             patch.reverse = Some(after.reverse);
@@ -3335,6 +3349,76 @@ impl Studio {
         self.selection.clear();
     }
 
+    /// The marks a clip wears for what has been done to it: an icon and the
+    /// words for it. Empty for a clip straight from the bin, which is the
+    /// point - anything here is a deliberate change.
+    fn clip_badges(&self, clip: &Clip) -> Vec<(Glyph, String)> {
+        let mut marks = Vec::new();
+        if clip.video_effects.iter().any(|effect| effect.enabled) {
+            marks.push((Glyph::Sparkle, "Video effects".to_owned()));
+        }
+        if clip.filters.iter().any(|filter| filter.enabled) {
+            marks.push((Glyph::Volume, "Audio filters".to_owned()));
+        }
+        if clip.group_id.is_some() {
+            marks.push((Glyph::Merge, "Grouped".to_owned()));
+        }
+        let has_detached_sound = self
+            .timeline()
+            .clips
+            .iter()
+            .any(|other| other.detached_from.as_deref() == Some(clip.id.as_str()));
+        if has_detached_sound {
+            marks.push((Glyph::Waveform, "Audio detached".to_owned()));
+        } else if clip.kind == model::ClipKind::Audio && clip.detached_from.is_some() {
+            marks.push((Glyph::Waveform, "Detached from a video".to_owned()));
+        } else if clip.muted == Some(true) {
+            marks.push((Glyph::VolumeOff, "Video sound off".to_owned()));
+        }
+        if clip.volume <= 0.0 && clip.kind != model::ClipKind::Image {
+            marks.push((Glyph::VolumeOff, "Silent".to_owned()));
+        }
+        if let Some(track) = clip.audio_track {
+            marks.push((Glyph::Music, format!("Audio track {}", track + 1)));
+        }
+        if (clip.speed - 1.0).abs() > 1e-9 || clip.speed_curve.is_some() || clip.reverse {
+            marks.push((Glyph::Follow, "Speed or reverse".to_owned()));
+        }
+        if clip.transition_in.is_some() {
+            marks.push((Glyph::Transition, "Transition in".to_owned()));
+        }
+        marks
+    }
+
+    /// Whether the selection is two or more clips, for Group.
+    pub fn can_group(&self) -> bool {
+        self.selection.len() >= 2
+    }
+
+    /// Whether any selected clip belongs to a group, for Ungroup.
+    pub fn can_ungroup(&self) -> bool {
+        self.selection
+            .iter()
+            .any(|id| self.clip(id).is_some_and(|clip| clip.group_id.is_some()))
+    }
+
+    /// Ties the selected clips together: they move, trim, split and delete
+    /// as one from here on, while their own settings stay their own.
+    pub fn group_selected(&mut self) {
+        if self.can_group() {
+            let clip_ids = self.selection.clone();
+            self.apply(Command::GroupClips { clip_ids });
+        }
+    }
+
+    /// Frees every group the selection touches.
+    pub fn ungroup_selected(&mut self) {
+        if self.can_ungroup() {
+            let clip_ids = self.selection.clone();
+            self.apply(Command::UngroupClips { clip_ids });
+        }
+    }
+
     pub fn merge_blocked(&self) -> Option<String> {
         if self.selection.len() != 2 {
             return Some("Select two clips to merge".to_owned());
@@ -3409,6 +3493,7 @@ impl Studio {
                 fade_out: Some(source.fade_out),
                 opacity: Some(source.opacity),
                 preserve_pitch: Some(source.preserve_pitch),
+                audio_track: Some(source.audio_track),
                 filters: Some(source.filters.clone()),
                 video_effects: Some(source.video_effects.clone()),
                 ..ClipPatch::default()
@@ -4330,7 +4415,19 @@ impl Studio {
                     start: clip.start as f32,
                     duration: clip.duration as f32,
                     selected: self.selection.iter().any(|id| id == &clip.id),
-                    fx: clip.video_effects.iter().any(|effect| effect.enabled),
+                    badges: slint::ModelRc::new(slint::VecModel::from(
+                        self.clip_badges(clip)
+                            .into_iter()
+                            .map(|(glyph, _)| glyph)
+                            .collect::<Vec<_>>(),
+                    )),
+                    badge_tip: self
+                        .clip_badges(clip)
+                        .into_iter()
+                        .map(|(_, words)| words)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                        .into(),
                     transition_in: clip.transition_in.is_some(),
                     fade_in: clip.fade_in as f32,
                     fade_out: clip.fade_out as f32,
@@ -4518,6 +4615,18 @@ impl Studio {
             rotation: clip.rotation as f32,
             opacity: clip.opacity as f32,
             volume: clip.volume as f32,
+            audio_tracks: slint::ModelRc::new(slint::VecModel::from(
+                self.audio_tracks
+                    .get(&clip.media_id)
+                    .map(|labels| {
+                        labels
+                            .iter()
+                            .map(|label| slint::SharedString::from(label.as_str()))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default(),
+            )),
+            audio_track: clip.audio_track.unwrap_or(0) as i32,
             speed: clip.speed as f32,
             preserve_pitch: clip.preserve_pitch,
             speed_curve: match &clip.speed_curve {
@@ -5039,6 +5148,46 @@ impl Studio {
             ));
             rows.push(rule());
         }
+        // Sound that can come out of a video, or go back into it; only the
+        // row that applies is offered.
+        let detached = self
+            .timeline()
+            .clips
+            .iter()
+            .any(|other| other.detached_from.as_deref() == Some(clip.id.as_str()));
+        let orphaned = clip.kind == model::ClipKind::Video && clip.muted == Some(true) && !detached;
+        if clip.kind == model::ClipKind::Video && !detached && !orphaned {
+            rows.push(action(
+                "detach",
+                "Detach audio".into(),
+                Glyph::Waveform,
+                "",
+                !locked,
+            ));
+        }
+        if (clip.kind == model::ClipKind::Video && (detached || orphaned))
+            || (clip.kind == model::ClipKind::Audio && clip.detached_from.is_some())
+        {
+            rows.push(action(
+                "reattach",
+                "Reattach audio".into(),
+                Glyph::Merge,
+                "",
+                !locked,
+            ));
+        }
+        if self.can_group() {
+            rows.push(action(
+                "group",
+                format!("Group {} clips", self.selection.len()),
+                Glyph::Merge,
+                "",
+                true,
+            ));
+        }
+        if self.can_ungroup() {
+            rows.push(action("ungroup", "Ungroup".into(), Glyph::None, "", true));
+        }
         let audible = clip.kind != model::ClipKind::Image;
         rows.push(check(
             "mute",
@@ -5268,13 +5417,13 @@ impl Studio {
                 "detach",
                 "Detach audio",
                 Glyph::Waveform,
-                clip.kind == model::ClipKind::Video && !detached,
+                clip.kind == model::ClipKind::Video && !detached && clip.muted != Some(true),
             ),
             row(
                 "reattach",
                 "Reattach audio",
                 Glyph::Merge,
-                (clip.kind == model::ClipKind::Video && detached)
+                (clip.kind == model::ClipKind::Video && (detached || clip.muted == Some(true)))
                     || (clip.kind == model::ClipKind::Audio && clip.detached_from.is_some()),
             ),
         ]
@@ -5443,6 +5592,20 @@ impl Studio {
                     checkable: false,
                     checked: false,
                 },
+                row(
+                    "group",
+                    "Group clips".into(),
+                    Glyph::Merge,
+                    "",
+                    self.can_group(),
+                ),
+                row(
+                    "ungroup",
+                    "Ungroup".into(),
+                    Glyph::None,
+                    "",
+                    self.can_ungroup(),
+                ),
                 rule(),
                 MenuItemData {
                     id: "snap".into(),

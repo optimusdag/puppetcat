@@ -295,7 +295,7 @@ component Clip inherits Rectangle {
         if root.width > 30px: Text {
             x: 7px;
             y: 0;
-            width: parent.width - 14px - (root.item.fx && root.width > 60px ? 20px : 0px);
+            width: parent.width - 14px - (root.width > 40px ? root.item.badges.length * 14px : 0px);
             height: parent.height;
             text: root.item.name;
             color: Theme.clip-ink;
@@ -304,29 +304,19 @@ component Clip inherits Rectangle {
             overflow: elide;
         }
 
-        // An `fx` chip when effects are live on the clip, so a styled clip is
-        // tellable from a plain one without opening a panel.
-        if root.item.fx && root.width > 60px: Rectangle {
-            x: parent.width - self.width - 4px;
-            y: 2.5px;
-            width: 14px;
-            height: parent.height - 5px;
-            border-radius: Theme.r-xs;
-            background: Theme.clip-chip;
-
-            Text {
-                x: 0;
-                y: 0;
-                width: parent.width;
-                height: parent.height;
-                text: "fx";
-                color: Theme.clip-ink;
-                // Not a step of the scale: it is sized to the 12px chip it is
-                // centred in, the way a glyph is, and moves with that and not
-                // with the type.
-                font-size: 9px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+        // What has been done to the clip, so a styled clip is tellable from
+        // one fresh from the bin without opening a panel.
+        if root.width > 40px: HorizontalLayout {
+            x: parent.width - self.preferred-width - 5px;
+            y: 0;
+            height: parent.height;
+            spacing: 3px;
+            alignment: end;
+            for glyph in root.item.badges: Icon {
+                y: (parent.height - self.height) / 2;
+                glyph: glyph;
+                size: 11px;
+                tint: Theme.clip-ink;
             }
         }
     }
@@ -387,6 +377,17 @@ component Clip inherits Rectangle {
 
         property <length> origin-x;
         property <length> origin-y;
+    }
+
+    // Only a clip that has been changed has anything to say; the rest keep
+    // their silence rather than echoing a name already printed on them.
+    if root.item.badge-tip != "": Tip {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        text: root.item.name + " · " + root.item.badge-tip;
+        active: touch.has-hover;
     }
 }
 

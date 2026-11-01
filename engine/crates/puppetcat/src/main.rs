@@ -911,6 +911,14 @@ fn main() -> Result<(), slint::PlatformError> {
                     },
                 });
             }
+            "detach" => {
+                state.apply(puppetcat_project::Command::DetachAudio { clip_id: id });
+            }
+            "reattach" => {
+                state.apply(puppetcat_project::Command::ReattachAudio { clip_id: id });
+            }
+            "group" => state.group_selected(),
+            "ungroup" => state.ungroup_selected(),
             "transition-remove" => state.set_clip_transition(&id, None),
             other if other.starts_with("transition:") => {
                 state.set_clip_transition(&id, Some(&other["transition:".len()..]));
@@ -1292,6 +1300,8 @@ fn main() -> Result<(), slint::PlatformError> {
                             state.seek(end);
                         }
                         "delete" => state.delete_selected(),
+                        "group" => state.group_selected(),
+                        "ungroup" => state.ungroup_selected(),
                         "split" => {
                             let at = state.playhead;
                             state.split_at(at, false);

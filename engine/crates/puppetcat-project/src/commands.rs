@@ -129,6 +129,15 @@ pub struct ClipPatch {
     pub opacity: Option<f64>,
     /// New pitch-preservation setting, taken as sent.
     pub preserve_pitch: Option<bool>,
+    /// Which of the media's audio streams plays: absent leaves it alone,
+    /// null goes back to the file's default, a number picks the n-th stream
+    /// in file order.
+    #[serde(
+        default,
+        with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub audio_track: Option<Option<u32>>,
     /// Play backwards.
     #[serde(default)]
     pub reverse: Option<bool>,
@@ -224,6 +233,9 @@ pub struct NewMedia {
 /// so a caller need not read `apply` to know what a command will do.
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
+// `UpdateClip` carries a whole `ClipPatch`; commands are built once per edit
+// and boxing it would touch every call site for no measurable gain.
+#[allow(clippy::large_enum_variant)]
 pub enum Command {
     /// Imports a file into the bin, minting an "m" id. A path already
     /// present is a tolerated no-op that mints nothing.
@@ -431,6 +443,19 @@ pub enum Command {
         /// New rotation in degrees, wrapped into (-180, 180] so a full drag
         /// never accumulates turns.
         rotation: Option<f64>,
+    },
+    /// Ties clips together: afterwards moving, trimming, splitting or
+    /// deleting any one of them does the same to the rest. Groups the named
+    /// clips already belong to are merged into the new one. Needs at least
+    /// two clips on the active timeline, else a no-op.
+    GroupClips {
+        /// The clips to group.
+        clip_ids: Vec<String>,
+    },
+    /// Dissolves every group the named clips belong to. The clips stay.
+    UngroupClips {
+        /// Any member of each group to dissolve.
+        clip_ids: Vec<String>,
     },
     /// Pulls a video clip's sound out into its own audio clip on a free
     /// lane (minting one if none is free), muting the video and moving its
@@ -841,6 +866,7 @@ fn default_clip(id: String, track_id: String, media: &MediaItem, start: f64) -> 
         opacity: 1.0,
         speed: 1.0,
         preserve_pitch: true,
+        audio_track: None,
         speed_curve: None,
         reverse: false,
         animation_in: None,
@@ -854,6 +880,7 @@ fn default_clip(id: String, track_id: String, media: &MediaItem, start: f64) -> 
         video_effects: Vec::new(),
         muted: None,
         detached_from: None,
+        group_id: None,
         transition_in: None,
         text: None,
     }
@@ -957,7 +984,12 @@ fn linked_partners(timeline: &Timeline, ids: &[String]) -> Vec<String> {
         .iter()
         .filter(|clip| !ids.contains(&clip.id))
         .filter(|clip| {
-            clip.detached_from
+            clip.group_id.as_ref().is_some_and(|group| {
+                ids.iter()
+                    .filter_map(|id| timeline.clip(id))
+                    .any(|named| named.group_id.as_ref() == Some(group))
+            }) || clip
+                .detached_from
                 .as_ref()
                 .is_some_and(|parent| ids.contains(parent))
                 || ids.iter().any(|id| {
@@ -1049,11 +1081,126 @@ pub fn apply(
     mint: &mut IdMint,
     command: Command,
 ) -> Result<Outcome, CommandError> {
-    let outcome = apply_command(project, mint, command)?;
+    let outcome = apply_grouped(project, mint, command)?;
     for timeline in &mut project.timelines {
+        dissolve_lone_groups(timeline);
         sync_markers(timeline);
     }
     Ok(outcome)
+}
+
+/// Every clip sharing a group with any of `ids`, `ids` included.
+pub fn group_members(timeline: &Timeline, ids: &[String]) -> Vec<String> {
+    let groups: HashSet<&str> = ids
+        .iter()
+        .filter_map(|id| timeline.clip(id))
+        .filter_map(|clip| clip.group_id.as_deref())
+        .collect();
+    let mut all: Vec<String> = ids.to_vec();
+    for clip in &timeline.clips {
+        if clip.group_id.as_deref().is_some_and(|g| groups.contains(g)) && !all.contains(&clip.id) {
+            all.push(clip.id.clone());
+        }
+    }
+    all
+}
+
+/// A group of one is no group: deleting or regrouping can strand a member.
+fn dissolve_lone_groups(timeline: &mut Timeline) {
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for group in timeline
+        .clips
+        .iter()
+        .filter_map(|clip| clip.group_id.clone())
+    {
+        *counts.entry(group).or_default() += 1;
+    }
+    for clip in &mut timeline.clips {
+        if clip
+            .group_id
+            .as_ref()
+            .is_some_and(|group| counts.get(group).copied().unwrap_or(0) < 2)
+        {
+            clip.group_id = None;
+        }
+    }
+}
+
+/// [`apply_command`] for a command from outside: edits that name one clip of
+/// a group are widened to the whole group first. Ripple edits do not come
+/// through here - they pull in their partners (links and groups alike)
+/// themselves, under the caller's link policy.
+fn apply_grouped(
+    project: &mut Project,
+    mint: &mut IdMint,
+    command: Command,
+) -> Result<Outcome, CommandError> {
+    match command {
+        Command::MoveClips { mut moves } => {
+            let timeline = project.active();
+            let named: Vec<String> = moves.iter().map(|m| m.clip_id.clone()).collect();
+            let mut extra = Vec::new();
+            for wanted in &moves {
+                let Some(clip) = timeline.clip(&wanted.clip_id) else {
+                    continue;
+                };
+                let shift = wanted.start.max(0.0) - clip.start;
+                for member in group_members(timeline, std::slice::from_ref(&wanted.clip_id)) {
+                    if named.contains(&member)
+                        || extra.iter().any(|m: &ClipMove| m.clip_id == member)
+                    {
+                        continue;
+                    }
+                    if let Some(other) = timeline.clip(&member) {
+                        extra.push(ClipMove {
+                            clip_id: member,
+                            start: other.start + shift,
+                            // Time-linked only: the member keeps its lane.
+                            track_id: other.track_id.clone(),
+                        });
+                    }
+                }
+            }
+            moves.extend(extra);
+            apply_command(project, mint, Command::MoveClips { moves })
+        }
+        Command::RemoveClips { clip_ids } => {
+            let ids = group_members(project.active(), &clip_ids);
+            apply_command(project, mint, Command::RemoveClips { clip_ids: ids })
+        }
+        Command::SplitClips { clip_ids, time } => {
+            let ids = group_members(project.active(), &clip_ids);
+            apply_command(
+                project,
+                mint,
+                Command::SplitClips {
+                    clip_ids: ids,
+                    time,
+                },
+            )
+        }
+        Command::TrimClip {
+            clip_id,
+            edge,
+            delta,
+        } => {
+            let mut outcome = Outcome::default();
+            for id in group_members(project.active(), std::slice::from_ref(&clip_id)) {
+                let one = apply_command(
+                    project,
+                    mint,
+                    Command::TrimClip {
+                        clip_id: id,
+                        edge,
+                        delta,
+                    },
+                )?;
+                outcome.applied |= one.applied;
+            }
+            Ok(outcome)
+        }
+        other => apply_command(project, mint, other),
+    }
 }
 
 /// Keeps attached markers on their clips: the time is the clip's start plus
@@ -1397,6 +1544,7 @@ fn apply_command(
                 opacity: 1.0,
                 speed: 1.0,
                 preserve_pitch: true,
+                audio_track: None,
                 speed_curve: None,
                 reverse: false,
                 animation_in: None,
@@ -1410,6 +1558,7 @@ fn apply_command(
                 video_effects: Vec::new(),
                 muted: None,
                 detached_from: None,
+                group_id: None,
                 transition_in: None,
                 text: Some(style),
             });
@@ -1461,6 +1610,7 @@ fn apply_command(
                 opacity: 1.0,
                 speed: 1.0,
                 preserve_pitch: true,
+                audio_track: None,
                 speed_curve: None,
                 reverse: false,
                 animation_in: None,
@@ -1478,6 +1628,7 @@ fn apply_command(
                 }],
                 muted: None,
                 detached_from: None,
+                group_id: None,
                 transition_in: None,
                 text: None,
             });
@@ -1561,6 +1712,10 @@ fn apply_command(
         Command::SplitClips { clip_ids, time } => {
             let timeline = project.active_mut();
             let mut created = None;
+            // The tails of a group form a group of their own, or the cut
+            // halves would stay tied across the cut.
+            let mut tail_groups: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
             for clip_id in clip_ids {
                 let Some(index) = timeline.clips.iter().position(|clip| clip.id == clip_id) else {
                     continue;
@@ -1593,6 +1748,13 @@ fn apply_command(
                 // The transition belongs to the cut at the original clip's
                 // start, which the head keeps.
                 tail.transition_in = None;
+                if let Some(group) = tail.group_id.take() {
+                    let fresh = tail_groups
+                        .entry(group)
+                        .or_insert_with(|| mint.next("g"))
+                        .clone();
+                    tail.group_id = Some(fresh);
+                }
                 created = Some(tail.id.clone());
                 timeline.clips[index].duration = offset;
                 // Markers past the cut ride the tail from here on.
@@ -1693,6 +1855,9 @@ fn apply_command(
             }
             if let Some(preserve) = patch.preserve_pitch {
                 applied |= assign(&mut clip.preserve_pitch, preserve);
+            }
+            if let Some(track) = patch.audio_track {
+                applied |= assign(&mut clip.audio_track, track);
             }
             if let Some(reverse) = patch.reverse {
                 applied |= assign(&mut clip.reverse, reverse);
@@ -1844,6 +2009,43 @@ fn apply_command(
             })
         }
 
+        Command::GroupClips { clip_ids } => {
+            let timeline = project.active_mut();
+            let members = group_members(timeline, &clip_ids);
+            let members: Vec<String> = members
+                .into_iter()
+                .filter(|id| timeline.clip(id).is_some())
+                .collect();
+            if members.len() < 2 {
+                return Ok(Outcome::default());
+            }
+            let id = mint.next("g");
+            for clip in &mut timeline.clips {
+                if members.contains(&clip.id) {
+                    clip.group_id = Some(id.clone());
+                }
+            }
+            Ok(Outcome {
+                created_id: Some(id),
+                applied: true,
+            })
+        }
+
+        Command::UngroupClips { clip_ids } => {
+            let timeline = project.active_mut();
+            let members = group_members(timeline, &clip_ids);
+            let mut applied = false;
+            for clip in &mut timeline.clips {
+                if members.contains(&clip.id) && clip.group_id.take().is_some() {
+                    applied = true;
+                }
+            }
+            Ok(Outcome {
+                created_id: None,
+                applied,
+            })
+        }
+
         Command::DetachAudio { clip_id } => {
             let has_audio = {
                 let timeline = project.active();
@@ -1934,7 +2136,16 @@ fn apply_command(
                 .cloned()
                 .collect();
             if sounds.is_empty() {
-                return Ok(Outcome::default());
+                // The sound clip was deleted by hand, leaving a video that is
+                // muted with nothing carrying its sound. Reattaching then
+                // just gives it its own sound back.
+                let video = timeline.clip_mut(&video_id).expect("checked above");
+                let orphaned = video.muted == Some(true);
+                video.muted = None;
+                return Ok(Outcome {
+                    created_id: None,
+                    applied: orphaned,
+                });
             }
             // A set, not a Vec: the retain below tests every clip on the
             // timeline against it.

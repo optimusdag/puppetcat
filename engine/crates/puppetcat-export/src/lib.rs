@@ -80,6 +80,10 @@ pub struct ExportClip {
     pub duration: f64,
     /// Seconds into the source where playback begins.
     pub source_start: f64,
+    /// Which of the file's audio streams plays (n-th in file order); the
+    /// file's default when absent.
+    #[serde(default)]
+    pub audio_track: Option<u32>,
     /// Index into the track stack, zero being bottom-most.
     pub track: usize,
     /// The track's picture is switched off.
@@ -869,6 +873,7 @@ pub fn audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
     let Some(curve) = SpeedCurve::new(&clip.speed_curve) else {
         return vec![AudioClip {
             path: PathBuf::from(&clip.path),
+            track: clip.audio_track,
             start: clip.start,
             duration: clip.duration,
             source_start: clip.source_start,
@@ -905,6 +910,7 @@ pub fn audio_pieces(clip: &ExportClip) -> Vec<AudioClip> {
             let fade_out = (piece_end - fade_out_from.max(piece_start)).clamp(0.0, piece_duration);
             AudioClip {
                 path: PathBuf::from(&clip.path),
+                track: clip.audio_track,
                 start: piece_start,
                 duration: piece_duration,
                 source_start,
@@ -1988,6 +1994,7 @@ mod tests {
             start,
             duration,
             source_start,
+            audio_track: None,
             track,
             hidden: false,
             muted: false,

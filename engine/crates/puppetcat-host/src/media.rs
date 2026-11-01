@@ -44,6 +44,23 @@ pub struct AudioStreamInfo {
     pub sample_rate: u32,
     /// Channel count.
     pub channels: u32,
+    /// Language tag from the container, when it states one.
+    pub language: Option<String>,
+    /// Stream title from the container, when it states one.
+    pub title: Option<String>,
+}
+
+impl From<puppetcat_media::probe::AudioStream> for AudioStreamInfo {
+    fn from(audio: puppetcat_media::probe::AudioStream) -> Self {
+        Self {
+            index: audio.index,
+            codec: audio.codec,
+            sample_rate: audio.sample_rate,
+            channels: audio.channels,
+            language: audio.language,
+            title: audio.title,
+        }
+    }
 }
 
 /// What [`probe`] hands back.
@@ -60,6 +77,10 @@ pub struct MediaSummary {
     pub video: Option<VideoStreamInfo>,
     /// First audio stream, if any.
     pub audio: Option<AudioStreamInfo>,
+    /// Every audio stream in file order; a clip's audio track indexes this.
+    /// More than one means the file carries alternates (languages, commentary,
+    /// separate mics) and the clip can choose.
+    pub audio_tracks: Vec<AudioStreamInfo>,
 }
 
 impl MediaSummary {
@@ -142,12 +163,12 @@ impl From<puppetcat_media::MediaInfo> for MediaSummary {
                     video.frame_rate.fps().denominator()
                 ),
             }),
-            audio: info.audio.map(|audio| AudioStreamInfo {
-                index: audio.index,
-                codec: audio.codec,
-                sample_rate: audio.sample_rate,
-                channels: audio.channels,
-            }),
+            audio: info.audio.map(AudioStreamInfo::from),
+            audio_tracks: info
+                .audio_tracks
+                .into_iter()
+                .map(AudioStreamInfo::from)
+                .collect(),
         }
     }
 }
@@ -208,7 +229,7 @@ pub fn peaks(path: &str, project: Option<&str>) -> Result<puppetcat_media::peaks
         return Ok(peaks);
     }
 
-    let peaks = puppetcat_media::peaks::extract(Path::new(path), PEAKS_BUCKETS_PER_SECOND)
+    let peaks = puppetcat_media::peaks::extract(Path::new(path), None, PEAKS_BUCKETS_PER_SECOND)
         .map_err(describe)?;
 
     // Best-effort, like every artwork write: a failed cache write only

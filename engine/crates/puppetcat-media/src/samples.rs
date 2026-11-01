@@ -49,6 +49,9 @@ impl SampleFormat {
 /// What to decode and how it should come back.
 #[derive(Clone, Debug)]
 pub struct AudioOptions {
+    /// Which audio track to decode: the n-th audio stream in file order, or
+    /// the file's default when `None`.
+    pub track: Option<u32>,
     /// Seconds into the file to start. The cut is exact: the container
     /// seeks near it, the graph trims to it.
     pub start: Option<f64>,
@@ -68,6 +71,7 @@ pub struct AudioOptions {
 impl Default for AudioOptions {
     fn default() -> Self {
         Self {
+            track: None,
             start: None,
             duration: None,
             filters: Vec::new(),
@@ -151,10 +155,8 @@ impl AudioDecoder {
         let path = path.as_ref();
         let mut input =
             ffmpeg::format::input(path).map_err(|error| ffi::fail("open", path, error))?;
-        let stream = input
-            .streams()
-            .best(ffmpeg::media::Type::Audio)
-            .ok_or_else(|| Error::NoAudioStream {
+        let stream =
+            ffi::audio_stream_of(&input, options.track).ok_or_else(|| Error::NoAudioStream {
                 path: path.to_path_buf(),
             })?;
         let stream_index = stream.index();
@@ -404,6 +406,7 @@ mod tests {
     #[test]
     fn the_graph_trims_filters_and_lands_on_the_requested_shape() {
         let options = AudioOptions {
+            track: None,
             start: Some(1.5),
             duration: Some(2.0),
             filters: vec!["atempo=2.000000".to_owned(), String::new()],
@@ -423,6 +426,81 @@ mod tests {
         let graph = audio_filter(&AudioOptions::default());
         assert!(graph.starts_with("aresample=48000,"), "{graph}");
         assert!(graph.ends_with("channel_layouts=stereo"), "{graph}");
+    }
+
+    /// Zero crossings per second of mono samples: a tone's pitch, cheaply.
+    fn crossings(samples: &[i16], rate: u32) -> f64 {
+        let flips = samples
+            .windows(2)
+            .filter(|pair| (pair[0] < 0) != (pair[1] < 0))
+            .count();
+        flips as f64 / 2.0 / (samples.len() as f64 / f64::from(rate))
+    }
+
+    #[test]
+    fn a_track_number_picks_that_audio_stream() {
+        let dir = std::env::temp_dir().join(format!("puppetcat-tracks-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("two.mkv");
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:sample_rate=48000:duration=1",
+            ])
+            .args([
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=1000:sample_rate=48000:duration=1",
+            ])
+            .args(["-map", "0:a", "-map", "1:a", "-c:a", "pcm_s16le"])
+            .arg(&file)
+            .output();
+        let Ok(made) = made else {
+            return; // no ffmpeg binary on PATH
+        };
+        if !made.status.success() {
+            return;
+        }
+
+        let info = crate::probe(&file).expect("probes");
+        assert_eq!(info.audio_tracks.len(), 2);
+
+        let pitch = |track| {
+            let mut decoder = AudioDecoder::open(
+                &file,
+                &AudioOptions {
+                    track,
+                    rate: 48_000,
+                    channels: 1,
+                    ..AudioOptions::default()
+                },
+            )
+            .expect("opens");
+            let mut all = Vec::new();
+            while let Some(chunk) = decoder.next_i16().expect("decodes") {
+                all.extend_from_slice(&chunk);
+            }
+            crossings(&all, 48_000)
+        };
+        assert!((pitch(Some(0)) - 440.0).abs() < 20.0);
+        assert!((pitch(Some(1)) - 1000.0).abs() < 40.0);
+        assert!((pitch(None) - 440.0).abs() < 20.0, "default is the first");
+        assert!(
+            AudioDecoder::open(
+                &file,
+                &AudioOptions {
+                    track: Some(2),
+                    ..AudioOptions::default()
+                }
+            )
+            .is_err(),
+            "a track the file does not have is an error"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -101,6 +101,7 @@ impl Titles {
                     start: clip.start,
                     duration: clip.duration,
                     source_start: 0.0,
+                    audio_track: None,
                     track: index,
                     hidden: !track.visible,
                     muted: true,

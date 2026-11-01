@@ -308,6 +308,7 @@ impl Transcriber {
         let mut decoder = AudioDecoder::open(
             &request.path,
             &AudioOptions {
+                track: None,
                 start: Some(request.source_start),
                 duration: Some(request.window),
                 filters: Vec::new(),

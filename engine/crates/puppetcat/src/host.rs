@@ -209,6 +209,8 @@ pub struct MediaArt {
     pub thumbnail: Option<puppetcat_core::frame::Frame>,
     /// The waveform, for anything with sound.
     pub peaks: Option<Arc<puppetcat_media::Peaks>>,
+    /// Labels for the file's audio tracks, in file order, when it has sound.
+    pub audio_tracks: Option<Vec<String>>,
     /// Frames sampled evenly across the footage, side by side in one
     /// picture, and how many there are. A still is a strip of one.
     pub strip: Option<(puppetcat_core::frame::Frame, u32)>,
@@ -243,6 +245,13 @@ pub fn media_art(
     let peaks = (kind == MediaKind::Audio || has_audio)
         .then(|| media::peaks(&path, Some(&project)).ok().map(Arc::new))
         .flatten();
+    let audio_tracks = has_audio
+        .then(|| {
+            media::probe(&path)
+                .ok()
+                .map(|summary| track_labels(&summary))
+        })
+        .flatten();
     let strip = match kind {
         MediaKind::Video => media::filmstrip(&path, STRIP_FRAMES, STRIP_HEIGHT)
             .ok()
@@ -254,6 +263,30 @@ pub fn media_art(
         id,
         thumbnail,
         peaks,
+        audio_tracks,
         strip,
     }
+}
+
+/// "Track 1 · English · 5.1" for each audio stream in the file.
+pub fn track_labels(summary: &media::MediaSummary) -> Vec<String> {
+    summary
+        .audio_tracks
+        .iter()
+        .enumerate()
+        .map(|(index, track)| {
+            let mut label = format!("Track {}", index + 1);
+            if let Some(title) = track.title.as_deref().filter(|t| !t.is_empty()) {
+                label.push_str(&format!(" · {title}"));
+            } else if let Some(language) = track.language.as_deref().filter(|l| !l.is_empty()) {
+                label.push_str(&format!(" · {language}"));
+            }
+            label.push_str(match track.channels {
+                1 => " · mono",
+                2 => " · stereo",
+                _ => "",
+            });
+            label
+        })
+        .collect()
 }

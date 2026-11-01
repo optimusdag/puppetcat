@@ -81,6 +81,7 @@ pub fn analyze_file(
 ) -> Result<Vec<FeatureBucket>, String> {
     let bucket_seconds = bucket_seconds.clamp(0.02, 2.0);
     let options = AudioOptions {
+        track: None,
         start: Some(source_start.max(0.0)),
         duration: duration.map(|value| value.max(0.0)),
         filters: Vec::new(),

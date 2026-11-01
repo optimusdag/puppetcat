@@ -748,6 +748,21 @@ impl AgentEngine {
         Ok(guard.as_ref().ok_or_else(no_project)?.project().clone())
     }
 
+    /// The audio tracks a bin item's file carries, in file order. A clip's
+    /// `audioTrack` is an index into this list.
+    pub fn audio_tracks(
+        &self,
+        media_id: &str,
+    ) -> Result<Vec<puppetcat_host::media::AudioStreamInfo>, String> {
+        let project = self.project_snapshot()?;
+        let media = project
+            .media
+            .iter()
+            .find(|item| item.id == media_id)
+            .ok_or_else(|| format!("no media item {media_id:?}"))?;
+        puppetcat_host::media::probe(&media.path).map(|summary| summary.audio_tracks)
+    }
+
     /// Analyses one bin item, one timeline clip, or the active timeline's
     /// audible mix. Times are source-local for a media item and timeline
     /// times for clip/timeline targets.

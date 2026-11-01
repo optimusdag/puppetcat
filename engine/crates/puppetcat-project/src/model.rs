@@ -378,6 +378,11 @@ pub struct Clip {
     /// Keep voices at their natural pitch when `speed` is not 1. On by
     /// default; off gives the tape-machine chipmunk/slow-motion sound.
     pub preserve_pitch: bool,
+    /// Which of the media's audio streams this clip plays: the n-th in file
+    /// order. `None` plays the file's default stream. Only meaningful for a
+    /// clip with sound of its own (video or audio).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_track: Option<u32>,
     /// Audio filters, in order - order is audible.
     #[serde(default)]
     pub filters: Vec<AppliedFilter>,
@@ -387,6 +392,12 @@ pub struct Clip {
     /// True when a video clip's embedded audio is detached out of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub muted: Option<bool>,
+    /// The group this clip belongs to, if any. Clips sharing a group move,
+    /// trim, split and delete together; every other property stays per clip,
+    /// so grouped clips can still differ in volume, audio track and so on.
+    /// A group always has at least two members.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_id: Option<String>,
     /// On a detached audio clip: the video clip the sound came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detached_from: Option<String>,

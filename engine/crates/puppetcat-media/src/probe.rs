@@ -38,13 +38,18 @@ pub struct AudioStream {
     pub sample_rate: u32,
     /// Channel count.
     pub channels: u32,
+    /// The stream's language tag, when the container states one.
+    pub language: Option<String>,
+    /// The stream's title, when the container states one.
+    pub title: Option<String>,
 }
 
 /// A summary of one media file.
 ///
-/// PuppetCat only cares about the first video and first audio stream. Multi-stream
-/// files exist, but nothing in the editor addresses them yet, and inventing an
-/// API for a case we do not handle would be worse than not having one.
+/// The video side is the best video stream. Audio is addressed by *track*: the
+/// ordinal of a stream among the file's audio streams, in file order, which
+/// is what [`MediaInfo::audio_tracks`] lists and what a clip's audio track
+/// selects.
 #[derive(Clone, Debug)]
 pub struct MediaInfo {
     /// The file this describes.
@@ -53,8 +58,10 @@ pub struct MediaInfo {
     pub duration: Option<Rational>,
     /// First video stream, if any.
     pub video: Option<VideoStream>,
-    /// First audio stream, if any.
+    /// The default audio stream (libavformat's pick), if any.
     pub audio: Option<AudioStream>,
+    /// Every audio stream, in file order. A track number indexes this list.
+    pub audio_tracks: Vec<AudioStream>,
 }
 
 impl MediaInfo {
@@ -80,17 +87,19 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
         Some(stream) => Some(video_stream(&stream, path)?),
         None => None,
     };
+    let audio_tracks: Vec<AudioStream> = input
+        .streams()
+        .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
+        .map(|stream| audio_stream(&stream))
+        .collect();
     let audio = input
         .streams()
         .best(ffmpeg::media::Type::Audio)
-        .map(|stream| {
-            let parameters = stream.parameters();
-            AudioStream {
-                index: stream.index() as u32,
-                codec: parameters.id().name().to_owned(),
-                sample_rate: parameters.sample_rate(),
-                channels: parameters.ch_layout().channels(),
-            }
+        .and_then(|best| {
+            audio_tracks
+                .iter()
+                .find(|track| track.index == best.index() as u32)
+                .cloned()
         });
 
     Ok(MediaInfo {
@@ -98,7 +107,20 @@ pub fn probe(path: impl AsRef<Path>) -> Result<MediaInfo> {
         duration,
         video,
         audio,
+        audio_tracks,
     })
+}
+
+fn audio_stream(stream: &ffmpeg::format::stream::Stream<'_>) -> AudioStream {
+    let parameters = stream.parameters();
+    AudioStream {
+        index: stream.index() as u32,
+        codec: parameters.id().name().to_owned(),
+        sample_rate: parameters.sample_rate(),
+        channels: parameters.ch_layout().channels(),
+        language: stream.metadata().get("language").map(str::to_owned),
+        title: stream.metadata().get("title").map(str::to_owned),
+    }
 }
 
 fn video_stream(stream: &ffmpeg::format::stream::Stream<'_>, path: &Path) -> Result<VideoStream> {

@@ -91,6 +91,10 @@ pub struct ClipSpec {
     /// FFmpeg audio filter chain, or empty.
     #[serde(default)]
     pub chain: String,
+    /// Which of the file's audio streams plays (n-th in file order); the
+    /// file's default when absent.
+    #[serde(default)]
+    pub audio_track: Option<u32>,
 }
 
 /// Where playback tells the window what it cannot ask: the clock, and the
@@ -614,6 +618,12 @@ fn decode_key(spec: &ClipSpec) -> String {
     eat(&spec.speed.to_bits().to_le_bytes());
     eat(&[u8::from(spec.preserve_pitch)]);
     eat(spec.chain.as_bytes());
+    // Only a named track is mixed in, so every cache entry made before
+    // tracks existed keeps its key.
+    if let Some(track) = spec.audio_track {
+        eat(b"track");
+        eat(&track.to_le_bytes());
+    }
     format!("{hash:016x}")
 }
 
@@ -652,6 +662,7 @@ fn decode(spec: &ClipSpec, project: &Path, key: &str) -> Result<Pcm, String> {
     let mut decoder = AudioDecoder::open(
         &spec.path,
         &AudioOptions {
+            track: spec.audio_track,
             start: Some(spec.source_start),
             duration: Some(window),
             filters,

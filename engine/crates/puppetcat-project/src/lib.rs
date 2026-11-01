@@ -514,6 +514,327 @@ mod tests {
     }
 
     #[test]
+    fn a_clip_picks_an_audio_track_that_survives_split_undo_and_save() {
+        let (mut editor, _, clip_id) = fixture();
+        let track_of = |editor: &Editor, id: &str| {
+            editor
+                .project()
+                .active()
+                .clips
+                .iter()
+                .find(|clip| clip.id == id)
+                .expect("clip")
+                .audio_track
+        };
+        assert_eq!(track_of(&editor, &clip_id), None, "default stream at first");
+
+        let set = |track| Command::UpdateClip {
+            clip_id: clip_id.clone(),
+            patch: ClipPatch {
+                audio_track: Some(track),
+                ..ClipPatch::default()
+            },
+        };
+        editor.apply(set(Some(2))).expect("picks");
+        assert_eq!(track_of(&editor, &clip_id), Some(2));
+
+        let tail = editor
+            .apply(Command::SplitClips {
+                clip_ids: vec![clip_id.clone()],
+                time: 4.0,
+            })
+            .expect("splits")
+            .created_id
+            .expect("tail");
+        assert_eq!(
+            track_of(&editor, &tail),
+            Some(2),
+            "the tail plays the same track"
+        );
+
+        let restored = Editor::from_document(&editor.to_document(&settings())).expect("loads");
+        assert_eq!(restored.project(), editor.project());
+
+        editor.undo();
+        editor.apply(set(None)).expect("clears");
+        assert_eq!(track_of(&editor, &clip_id), None);
+        editor.undo();
+        assert_eq!(
+            track_of(&editor, &clip_id),
+            Some(2),
+            "undo restores the pick"
+        );
+    }
+
+    /// Two clips of the same media on separate lanes, at [0, 10) each.
+    fn pair() -> (Editor, String, String) {
+        let (mut editor, media_id, first) = fixture();
+        let lane = editor.project().active().tracks[1].id.clone();
+        let second = editor
+            .apply(Command::AddClip {
+                media_id,
+                track_id: lane,
+                start: 0.0,
+            })
+            .expect("adds")
+            .created_id
+            .expect("id");
+        (editor, first, second)
+    }
+
+    fn clip_of<'a>(editor: &'a Editor, id: &str) -> &'a crate::model::Clip {
+        editor
+            .project()
+            .active()
+            .clips
+            .iter()
+            .find(|clip| clip.id == id)
+            .expect("clip")
+    }
+
+    #[test]
+    fn grouped_clips_move_trim_split_and_delete_together() {
+        let (mut editor, a, b) = pair();
+        editor
+            .apply(Command::GroupClips {
+                clip_ids: vec![a.clone(), b.clone()],
+            })
+            .expect("groups");
+        assert!(clip_of(&editor, &a).group_id.is_some());
+        assert_eq!(clip_of(&editor, &a).group_id, clip_of(&editor, &b).group_id);
+
+        // Moving one carries the other, and each keeps its own lane.
+        let lane_b = clip_of(&editor, &b).track_id.clone();
+        editor
+            .apply(Command::MoveClips {
+                moves: vec![ClipMove {
+                    clip_id: a.clone(),
+                    start: 3.0,
+                    track_id: clip_of(&editor, &a).track_id.clone(),
+                }],
+            })
+            .expect("moves");
+        assert_eq!(clip_of(&editor, &b).start, 3.0);
+        assert_eq!(clip_of(&editor, &b).track_id, lane_b);
+
+        // Trimming one end trims both.
+        editor
+            .apply(Command::TrimClip {
+                clip_id: b.clone(),
+                edge: TrimEdge::End,
+                delta: -4.0,
+            })
+            .expect("trims");
+        assert_eq!(clip_of(&editor, &a).duration, 6.0);
+        assert_eq!(clip_of(&editor, &b).duration, 6.0);
+
+        // Splitting cuts both; the tails form a group of their own.
+        editor
+            .apply(Command::SplitClips {
+                clip_ids: vec![a.clone()],
+                time: 5.0,
+            })
+            .expect("splits");
+        let clips = &editor.project().active().clips;
+        assert_eq!(clips.len(), 4);
+        let heads = clip_of(&editor, &a).group_id.clone();
+        assert!(heads.is_some());
+        assert_eq!(heads, clip_of(&editor, &b).group_id);
+        let tails: Vec<_> = clips.iter().filter(|c| c.start == 5.0).collect();
+        assert_eq!(tails.len(), 2);
+        assert!(tails[0].group_id.is_some());
+        assert_eq!(tails[0].group_id, tails[1].group_id);
+        assert_ne!(tails[0].group_id, heads);
+
+        // Deleting one deletes its group, and only that.
+        editor
+            .apply(Command::RemoveClips {
+                clip_ids: vec![b.clone()],
+            })
+            .expect("removes");
+        let left = &editor.project().active().clips;
+        assert_eq!(left.len(), 2);
+        assert!(left.iter().all(|c| c.group_id.is_some()));
+        assert!(left.iter().all(|c| c.id != a && c.id != b));
+    }
+
+    #[test]
+    fn ungrouping_frees_the_clips_and_a_lone_member_is_not_a_group() {
+        let (mut editor, a, b) = pair();
+        editor
+            .apply(Command::GroupClips {
+                clip_ids: vec![a.clone(), b.clone()],
+            })
+            .expect("groups");
+        editor
+            .apply(Command::UngroupClips {
+                clip_ids: vec![a.clone()],
+            })
+            .expect("ungroups");
+        assert!(clip_of(&editor, &a).group_id.is_none());
+        assert!(clip_of(&editor, &b).group_id.is_none());
+        editor
+            .apply(Command::MoveClips {
+                moves: vec![ClipMove {
+                    clip_id: a.clone(),
+                    start: 2.0,
+                    track_id: clip_of(&editor, &a).track_id.clone(),
+                }],
+            })
+            .expect("moves");
+        assert_eq!(clip_of(&editor, &b).start, 0.0, "no longer follows");
+
+        // A group of one dissolves; one clip cannot be grouped alone.
+        assert!(
+            !editor
+                .apply(Command::GroupClips {
+                    clip_ids: vec![a.clone()],
+                })
+                .expect("no-op")
+                .applied
+        );
+        editor
+            .apply(Command::GroupClips {
+                clip_ids: vec![a.clone(), b.clone()],
+            })
+            .expect("groups");
+        // Deleting a lane takes its clip with it; the partner is left alone
+        // and so is no longer a group.
+        let lane_a = clip_of(&editor, &a).track_id.clone();
+        editor
+            .apply(Command::RemoveTrack { track_id: lane_a })
+            .expect("removes the lane");
+        assert!(clip_of(&editor, &b).group_id.is_none());
+    }
+
+    #[test]
+    fn groups_undo_and_round_trip_through_the_document() {
+        let (mut editor, a, b) = pair();
+        editor
+            .apply(Command::GroupClips {
+                clip_ids: vec![a.clone(), b.clone()],
+            })
+            .expect("groups");
+        let restored = Editor::from_document(&editor.to_document(&settings())).expect("loads");
+        assert_eq!(restored.project(), editor.project());
+        editor.undo();
+        assert!(clip_of(&editor, &a).group_id.is_none());
+    }
+
+    #[test]
+    fn reattaching_a_video_whose_sound_clip_was_deleted_unmutes_it() {
+        let (mut editor, _, clip_id) = fixture();
+        editor
+            .apply(Command::DetachAudio {
+                clip_id: clip_id.clone(),
+            })
+            .expect("detaches");
+        let sound = editor
+            .project()
+            .active()
+            .clips
+            .iter()
+            .find(|clip| clip.detached_from.is_some())
+            .expect("sound")
+            .id
+            .clone();
+        editor
+            .apply(Command::RemoveClips {
+                clip_ids: vec![sound],
+            })
+            .expect("removes the sound");
+        assert_eq!(clip_of(&editor, &clip_id).muted, Some(true), "stranded");
+
+        let outcome = editor
+            .apply(Command::ReattachAudio {
+                clip_id: clip_id.clone(),
+            })
+            .expect("reattaches");
+        assert!(outcome.applied);
+        assert_eq!(clip_of(&editor, &clip_id).muted, None);
+    }
+
+    #[test]
+    fn a_clip_placed_from_the_bin_is_clean_whatever_became_of_its_siblings() {
+        let (mut editor, media_id, first) = fixture();
+        let pristine = clip_of(&editor, &first).clone();
+
+        // Give the first clip every kind of modification.
+        editor
+            .apply(Command::UpdateClip {
+                clip_id: first.clone(),
+                patch: ClipPatch {
+                    volume: Some(0.2),
+                    audio_track: Some(Some(1)),
+                    reverse: Some(true),
+                    ..ClipPatch::default()
+                },
+            })
+            .expect("edits");
+        editor
+            .apply(Command::SetClipSpeed {
+                clip_id: first.clone(),
+                speed: 2.0,
+            })
+            .expect("speeds");
+        editor
+            .apply(Command::DetachAudio {
+                clip_id: first.clone(),
+            })
+            .expect("detaches");
+        let lane = editor.project().active().tracks[1].id.clone();
+        editor
+            .apply(Command::GroupClips {
+                clip_ids: vec![first.clone(), editor.project().active().clips[1].id.clone()],
+            })
+            .expect("groups");
+
+        let fresh = |editor: &Editor, id: &str| {
+            let mut clip = clip_of(editor, id).clone();
+            // Identity and placement are the only things allowed to differ.
+            clip.id = pristine.id.clone();
+            clip.track_id = pristine.track_id.clone();
+            clip.start = pristine.start;
+            clip
+        };
+
+        let added = editor
+            .apply(Command::AddClip {
+                media_id: media_id.clone(),
+                track_id: lane.clone(),
+                start: 30.0,
+            })
+            .expect("adds")
+            .created_id
+            .expect("id");
+        assert_eq!(fresh(&editor, &added), pristine);
+
+        let first_free = editor
+            .apply(Command::AddClipAtFirstFree {
+                media_id: media_id.clone(),
+                start: 60.0,
+            })
+            .expect("adds")
+            .created_id
+            .expect("id");
+        assert_eq!(fresh(&editor, &first_free), pristine);
+
+        let rippled = editor
+            .apply(Command::RippleInsert {
+                media_id,
+                track_id: lane,
+                start: 90.0,
+                ripple_policy: crate::commands::RipplePolicy::SelectedTracks,
+                link_policy: crate::commands::LinkPolicy::Preserve,
+                marker_policy: crate::commands::MarkerPolicy::ShiftFree,
+            })
+            .expect("inserts")
+            .created_id
+            .expect("id");
+        assert_eq!(fresh(&editor, &rippled), pristine);
+    }
+
+    #[test]
     fn markers_are_added_addressed_moved_and_removed() {
         let mut editor = Editor::new();
         let id = editor

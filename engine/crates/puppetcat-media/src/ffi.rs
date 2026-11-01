@@ -147,6 +147,22 @@ pub(crate) fn displayed(width: u32, height: u32, degrees: i64) -> (u32, u32) {
     }
 }
 
+/// The audio stream a clip asked for: the `track`-th audio stream in file
+/// order, or libavformat's pick when no track is named. `None` when the file
+/// has no such stream.
+pub fn audio_stream_of<'a>(
+    input: &'a ffmpeg::format::context::Input,
+    track: Option<u32>,
+) -> Option<ffmpeg::format::stream::Stream<'a>> {
+    match track {
+        None => input.streams().best(ffmpeg::media::Type::Audio),
+        Some(track) => input
+            .streams()
+            .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
+            .nth(track as usize),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

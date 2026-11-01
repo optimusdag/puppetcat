@@ -307,6 +307,12 @@ pub struct ClipPatchArg {
     pub opacity: Option<f64>,
     /// New pitch-preservation setting for a sped-up or slowed-down clip.
     pub preserve_pitch: Option<bool>,
+    /// Which of the media's audio tracks plays, counting from 0 in file
+    /// order (see the media's `audioTracks`). Omit to leave alone, `null` for
+    /// the file's default track, a number to pick one (three-way wire
+    /// convention - see the `dto` module doc).
+    #[serde(default, deserialize_with = "double_option::deserialize")]
+    pub audio_track: Option<Option<u32>>,
     /// Play backwards.
     pub reverse: Option<bool>,
     /// Mirror left to right.
@@ -343,6 +349,7 @@ impl From<ClipPatchArg> for cmd::ClipPatch {
             fade_out: value.fade_out,
             opacity: value.opacity,
             preserve_pitch: value.preserve_pitch,
+            audio_track: value.audio_track,
             reverse: value.reverse,
             flip_h: value.flip_h,
             flip_v: value.flip_v,

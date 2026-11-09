@@ -1005,6 +1005,37 @@ fn chain_rows(chain: &[AppliedFilter]) -> (Vec<AppliedEntryData>, Vec<AppliedPar
     (rows, knobs)
 }
 
+/// A menu row's shortcut hint, written the macOS way (`⇧⌘Z`) and spelt the
+/// way this platform's menus spell it: as is on macOS, `Ctrl+Shift+Z`
+/// elsewhere. Slint's `Control` in a key binding is ⌘ on macOS and Ctrl
+/// everywhere else, so the hint follows the same split.
+fn shortcut_hint(mac: &str) -> SharedString {
+    if cfg!(target_os = "macos") || mac.is_empty() {
+        return mac.into();
+    }
+    let mut parts: Vec<&str> = Vec::new();
+    let mut key = String::new();
+    for ch in mac.chars() {
+        match ch {
+            '⌃' => parts.push("Ctrl"),
+            '⌥' => parts.push("Alt"),
+            '⇧' => parts.push("Shift"),
+            '⌘' => parts.push("Ctrl"),
+            '⌫' => key.push_str("Del"),
+            other => key.push(other),
+        }
+    }
+    // Ctrl first, as Linux and Windows menus order them: ⇧⌘Z is Ctrl+Shift+Z.
+    parts.sort_by_key(|part| match *part {
+        "Ctrl" => 0,
+        "Alt" => 1,
+        _ => 2,
+    });
+    parts.dedup();
+    parts.push(&key);
+    parts.join("+").into()
+}
+
 fn label_of(id: &str) -> String {
     id.split(['-', '_'])
         .map(|word| {
@@ -5052,7 +5083,7 @@ impl Studio {
                 label: label.into(),
                 kind: MenuRow::Action,
                 glyph,
-                shortcut: shortcut.into(),
+                shortcut: shortcut_hint(shortcut),
                 enabled,
                 danger: false,
                 checkable: false,
@@ -5063,7 +5094,7 @@ impl Studio {
             label: label.into(),
             kind: MenuRow::Action,
             glyph: Glyph::None,
-            shortcut: shortcut.into(),
+            shortcut: shortcut_hint(shortcut),
             enabled,
             danger: false,
             checkable: true,
@@ -5203,7 +5234,7 @@ impl Studio {
             label: "Delete".into(),
             kind: MenuRow::Action,
             glyph: Glyph::Trash,
-            shortcut: "⌫".into(),
+            shortcut: shortcut_hint("⌫"),
             enabled: !locked,
             danger: true,
             checkable: false,
@@ -5437,7 +5468,7 @@ impl Studio {
                 label: label.into(),
                 kind: MenuRow::Action,
                 glyph,
-                shortcut: shortcut.into(),
+                shortcut: shortcut_hint(shortcut),
                 enabled,
                 danger: false,
                 checkable: false,
@@ -5558,7 +5589,7 @@ impl Studio {
                     label: "Close window".into(),
                     kind: MenuRow::Action,
                     glyph: Glyph::Close,
-                    shortcut: "⌘W".into(),
+                    shortcut: shortcut_hint("⌘W"),
                     enabled: true,
                     danger: true,
                     checkable: false,
@@ -5586,7 +5617,7 @@ impl Studio {
                     .into(),
                     kind: MenuRow::Action,
                     glyph: Glyph::Trash,
-                    shortcut: "⌫".into(),
+                    shortcut: shortcut_hint("⌫"),
                     enabled: selected > 0,
                     danger: true,
                     checkable: false,
@@ -5759,6 +5790,19 @@ impl Studio {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shortcut_hints_follow_the_platform() {
+        if cfg!(target_os = "macos") {
+            assert_eq!(super::shortcut_hint("⇧⌘Z").as_str(), "⇧⌘Z");
+        } else {
+            assert_eq!(super::shortcut_hint("⌘S").as_str(), "Ctrl+S");
+            assert_eq!(super::shortcut_hint("⇧⌘Z").as_str(), "Ctrl+Shift+Z");
+            assert_eq!(super::shortcut_hint("⌘,").as_str(), "Ctrl+,");
+            assert_eq!(super::shortcut_hint("⌫").as_str(), "Del");
+        }
+        assert_eq!(super::shortcut_hint("").as_str(), "");
+    }
+
     #[test]
     fn export_sizes_keep_the_projects_shape() {
         assert_eq!(fit_short_side(1920, 1080, 1080), (1920, 1080));

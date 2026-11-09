@@ -304,10 +304,10 @@ jobs:
         run: |
           set -o pipefail
           cargo build --profile app -p puppetcat --target ${{ matrix.target }} 2>&1 | tee build.log
-          # The MCP server ships beside the macOS window (it forwards calls
-          # to it, so both must come from one build). Release, not app: app
-          # aborts on panic and the server relies on unwinding.
-          if [ "${{ matrix.platform }}" = macos ]; then
+          # The MCP server ships beside the window on macOS and Linux (it
+          # forwards calls to it, so both must come from one build). Release,
+          # not app: app aborts on panic and the server relies on unwinding.
+          if [ "${{ matrix.platform }}" != windows ]; then
             cargo build --release -p puppetcat-agent --bin puppetcat-agent-mcp --target ${{ matrix.target }} 2>&1 | tee -a build.log
           fi
 
@@ -457,6 +457,7 @@ jobs:
           name="PuppetCat-${VERSION}-linux-${{ matrix.arch }}"
           mkdir -p "stage/$name/lib"
           cp "engine/target/${{ matrix.target }}/app/puppetcat" "stage/$name/puppetcat"
+          cp "engine/target/${{ matrix.target }}/release/puppetcat-agent-mcp" "stage/$name/puppetcat-agent-mcp"
           cp -a ffmpeg-dev/lib/*.so* "stage/$name/lib/"
           cp assets/icons/puppetcat_logo_256.png "stage/$name/puppetcat.png"
           cat > "stage/$name/puppetcat.desktop" <<DESKTOP
@@ -473,7 +474,7 @@ jobs:
           # The binary must resolve every library from the folder alone.
           # The whole ldd report goes to the public summary when it does
           # not, so the failure names the library instead of just a step.
-          report=$(env -u LD_LIBRARY_PATH ldd "stage/$name/puppetcat" || true)
+          report=$(env -u LD_LIBRARY_PATH ldd "stage/$name/puppetcat" "stage/$name/puppetcat-agent-mcp" || true)
           if grep -i 'not found' <<<"$report"; then
             {
               echo "### Unresolved libraries: ${{ matrix.target }}"

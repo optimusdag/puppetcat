@@ -65,3 +65,7 @@ desktop.ini
 
 # Claude Code local state and worktrees
 /.claude/
+
+# scripts/package-linux.sh's output.
+/PuppetCat-*-linux-*/
+/PuppetCat-*-linux-*.tar.gz

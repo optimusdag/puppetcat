@@ -31,6 +31,9 @@ impl Gpu {
         // other backend is refused at selection time. PRIMARY let wgpu pick
         // Vulkan on Windows machines that offer it, and the window then
         // failed to open with "Unsupported WGPU backend for use with Skia".
+        // Linux renders with FemtoVG over wgpu instead (see main.rs's
+        // `renderer()`), which takes any backend; Vulkan is still the one
+        // to ask for there.
         let backends = if cfg!(target_os = "macos") {
             wgpu::Backends::METAL
         } else if cfg!(windows) {
@@ -49,6 +52,12 @@ impl Gpu {
         .ok()?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("puppetcat"),
+            // What the hardware offers rather than wgpu's portable defaults:
+            // the defaults cap textures at 8192px, and the window's renderer
+            // (FemtoVG on Linux) makes textures as wide as a timeline clip.
+            // See `Theme.layer-max` for the half of that fix that does not
+            // depend on the GPU.
+            required_limits: adapter.limits(),
             ..Default::default()
         }))
         .ok()?;

@@ -90,6 +90,17 @@ serde_json.workspace = true
 # instead of OpenGL, which Apple deprecated and now emulates on top of Metal
 # anyway. Still pure Rust, so cross-compiling needs nothing beyond
 # `rustup target add`.
+# On Linux the window renders with FemtoVG over wgpu, whatever the features
+# say: Slint 1.17's Skia renderer on a shared wgpu Vulkan device draws into the
+# swapchain image without waiting for it to be released or transitioning its
+# layout, and on RADV (Steam Deck) that shows as bursts of black and green
+# garbage frames whenever redraws come quickly - typing in a field is enough.
+# FemtoVG keeps every GPU command inside wgpu, which synchronises it. Skia is
+# still compiled in and can be asked for with PUPPETCAT_RENDERER=skia, to check
+# whether a Slint upgrade has fixed it. See main.rs's `renderer()`.
+[target.'cfg(target_os = "linux")'.dependencies]
+slint = { version = "1.17", default-features = false, features = ["renderer-femtovg-wgpu"] }
+
 [features]
 default = ["skia"]
 wgpu = ["slint/renderer-femtovg-wgpu"]

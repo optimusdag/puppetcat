@@ -45,6 +45,26 @@ use host::{Host, Shell};
 use studio::{LANGUAGES, Models, OUTPUTS, PLATFORM_PRESETS, RESOLUTIONS, START_RATES, Studio};
 use ui::*;
 
+/// The Slint renderer to ask for by name, or `None` for Slint's own pick.
+///
+/// `PUPPETCAT_RENDERER` wins when set (`skia`, `femtovg-wgpu`, ...). Otherwise
+/// Linux takes FemtoVG over wgpu: Skia on the shared wgpu Vulkan device draws
+/// garbage frames there (see this crate's Cargo.toml). A build with only the
+/// `wgpu` feature has no Skia to pick, so it names FemtoVG too, which keeps
+/// the font weights below right for it.
+fn renderer() -> Option<&'static str> {
+    if let Ok(name) = std::env::var("PUPPETCAT_RENDERER") {
+        if !name.is_empty() {
+            return Some(Box::leak(name.into_boxed_str()));
+        }
+    }
+    if cfg!(target_os = "linux") || !cfg!(feature = "skia") {
+        Some("femtovg-wgpu")
+    } else {
+        None
+    }
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     // The device the renderer and the monitor share. Taken first, because
     // the backend is selected with it.
@@ -89,8 +109,17 @@ fn main() -> Result<(), slint::PlatformError> {
                 .with_fullsize_content_view(true)
         });
     }
+    let renderer = renderer();
+    if let Some(name) = renderer {
+        selector = selector.renderer_name(name.into());
+    }
     selector.select()?;
 
+    // Read before the device moves into the host: the window's texture limit
+    // decides how wide a layer may be (see `Theme.layer-max` below).
+    let host_gpu_limit = gpu
+        .as_ref()
+        .map(|gpu| gpu.device.limits().max_texture_dimension_2d);
     let host = match Host::start(gpu) {
         Ok(host) => host,
         Err(error) => {
@@ -101,6 +130,19 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let app = App::new()?;
     app.set_macos(cfg!(target_os = "macos"));
+    // FemtoVG composites glyph coverage without gamma correction, so the
+    // same weight reads lighter than under Skia; one step up evens it out.
+    if renderer.is_some_and(|name| name.starts_with("femtovg")) {
+        let theme = app.global::<Theme>();
+        theme.set_weight_body(500);
+        theme.set_weight_title(600);
+        // FemtoVG layers are the element's whole size in physical pixels, so
+        // the budget is the texture limit over the largest scale factor worth
+        // planning for (4x). Without the shared device FemtoVG opens its own
+        // with wgpu's default limit of 8192.
+        let max_texture = host_gpu_limit.unwrap_or(8192);
+        theme.set_layer_max(max_texture as f32 / 4.0);
+    }
 
     let studio = Studio::new(host);
     let dark = studio.prefs.dark.unwrap_or(false);

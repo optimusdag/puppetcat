@@ -94,8 +94,13 @@ component Clip inherits Rectangle {
     /// the clip says why before you try, rather than feeling broken.
     in property <bool> locked;
 
-    opacity: root.locked ? 0.55 : 1.0;
-    border-radius: Theme.r-sm;
+    /// Narrow enough for a layer (see `Theme.layer-max`). Past it the clip
+    /// spans far beyond the pane, its corners are off screen anyway, and the
+    /// lock is shown by the overlay at the end of this component.
+    property <bool> layered: root.width <= Theme.layer-max;
+
+    opacity: root.locked && root.layered ? 0.55 : 1.0;
+    border-radius: root.layered ? Theme.r-sm : 0px;
     background: root.well;
     border-width: root.item.selected ? 2px : 1px;
     border-color: root.item.selected ? Theme.accent : root.mark;
@@ -319,6 +324,16 @@ component Clip inherits Rectangle {
                 tint: Theme.clip-ink;
             }
         }
+    }
+
+    // The lock, for a clip too wide for `opacity`'s layer: the lane colour
+    // laid over it at the strength the group opacity would have let through.
+    if root.locked && !root.layered: Rectangle {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        background: Theme.lane.transparentize(0.55);
     }
 
     // ── the gesture ──────────────────────────────────────────────────────
@@ -945,14 +960,15 @@ export component Lanes inherits Rectangle {
             y: root.row-y(root.drop.row) + 4px;
             width: Math.max(2px, root.drop.duration * root.px-per-second);
             height: Math.max(2px, root.tracks[root.drop.row].height - 10px);
-            border-radius: Theme.r-sm;
+            // Square and opaque past `Theme.layer-max`, like a clip.
+            border-radius: self.width <= Theme.layer-max ? Theme.r-sm : 0px;
             background: Paint.well(root.drop.kind);
             // The accent, not the kind's mark: this is a target, and every
             // other target in the window — the band, a selected clip — is
             // outlined in it.
             border-width: 2px;
             border-color: Theme.accent;
-            opacity: 0.85;
+            opacity: self.width <= Theme.layer-max ? 0.85 : 1.0;
             clip: true;
 
             Rectangle {
@@ -1174,10 +1190,12 @@ export component Lanes inherits Rectangle {
             y: 0;
             width: Math.max(1px, root.at(root.range-end) - root.at(root.range-start));
             height: root.height;
-            background: Theme.accent-soft;
+            // Each colour carries the 0.55 itself rather than a group
+            // `opacity`: the wash spans the whole range, and a group opacity
+            // is an offscreen layer that size (see `Theme.layer-max`).
+            background: Theme.accent-soft.transparentize(0.45);
             border-color: Theme.accent;
             border-width: 0px;
-            opacity: 0.55;
             visible: self.x + self.width >= 0px && self.x <= root.width;
 
             Rectangle {
@@ -1185,15 +1203,15 @@ export component Lanes inherits Rectangle {
                 y: 0;
                 width: parent.width;
                 height: 4px;
-                background: Theme.accent;
+                background: Theme.accent.transparentize(0.45);
             }
-            Rectangle { x: 0; y: 0; width: 1px; height: parent.height; background: Theme.accent; }
+            Rectangle { x: 0; y: 0; width: 1px; height: parent.height; background: Theme.accent.transparentize(0.45); }
             Rectangle {
                 x: parent.width - 1px;
                 y: 0;
                 width: 1px;
                 height: parent.height;
-                background: Theme.accent;
+                background: Theme.accent.transparentize(0.45);
             }
         }
 

@@ -78,13 +78,26 @@ export global Theme {
     // Weight is the one axis that can absorb a renderer difference without
     // touching a colour token, and every face is bundled, so it costs nothing
     // at runtime. Reach for it rather than nudging a surface to compensate.
-    out property <int> weight-body: 400;    // 500 under --features wgpu
-    out property <int> weight-title: 500;   // 600 under --features wgpu
+    //
+    // main.rs picks the renderer at start-up (FemtoVG on Linux, Skia
+    // elsewhere) and sets these two to match, so nobody edits them by hand.
+    in-out property <int> weight-body: 400;    // 500 under FemtoVG
+    in-out property <int> weight-title: 500;   // 600 under FemtoVG
     /// The launch screen's heading, and the wordmark in the title bar. The one
     /// weight above `title`, and the only place the type gets to be loud.
     out property <int> weight-display: 600;
 
     // ── shape ────────────────────────────────────────────────────────────
+    //
+    /// The widest element that may be drawn through an offscreen layer.
+    /// FemtoVG renders anything with a rounded `clip` or a group `opacity`
+    /// into a texture the size of the *whole* element, not just the part on
+    /// screen, and a texture past the GPU's limit aborts the app - a long
+    /// clip on a zoomed-in timeline is easily 10,000px. Past this width
+    /// those elements drop to square corners and a flat overlay instead.
+    /// Unbounded under Skia, which clips its layers to the window; main.rs
+    /// sets it from the device's real limit under FemtoVG.
+    in-out property <length> layer-max: 1000000px;
     //
     // radii
     out property <length> r-xs: 3px;

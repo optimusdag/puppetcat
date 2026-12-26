@@ -89,6 +89,11 @@ pub struct DecodeOptions {
     /// A filter chain applied *before* the fit scale, in the source's own
     /// pixels: where a crop lives, since a crop changes what the fit is of.
     pub pre_chain: Option<String>,
+    /// Decode on every core (FFmpeg frame threading). Off by default: each
+    /// thread holds frames of its own, which a pool of warm readers cannot
+    /// afford, and a seek waits for every thread to drain. Worth it for one
+    /// long pass through a file, such as making a proxy.
+    pub threaded: bool,
 }
 
 impl DecodeOptions {
@@ -113,6 +118,12 @@ impl DecodeOptions {
     /// Paces output to `rate`.
     pub fn at_rate(mut self, rate: FrameRate) -> Self {
         self.frame_rate = Some(rate);
+        self
+    }
+
+    /// Decodes on every core. See [`DecodeOptions::threaded`].
+    pub fn threaded(mut self) -> Self {
+        self.threaded = true;
         self
     }
 
@@ -219,8 +230,16 @@ impl Decoder {
         let parameters = stream.parameters();
         let coded = (parameters.width(), parameters.height());
 
-        let context = ffmpeg::codec::Context::from_parameters(parameters)
+        let mut context = ffmpeg::codec::Context::from_parameters(parameters)
             .map_err(|error| ffi::fail("codec parameters", path, error))?;
+        if options.threaded {
+            use ffmpeg::codec::threading::{Config, Type};
+            // Zero is FFmpeg's "as many as there are cores".
+            context.set_threading(Config {
+                kind: Type::Frame,
+                ..Config::count(0)
+            });
+        }
         let decoder = context
             .decoder()
             .video()

@@ -19,7 +19,8 @@
 //! those two, on every event that could have changed either.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -630,6 +631,17 @@ pub struct Studio {
     /// frame's width and the strip's height, in the picture's own pixels.
     pub strips: HashMap<String, Strip>,
     art_pending: HashSet<String>,
+    /// Preview proxies: media path to its small copy, once made. The monitor
+    /// reads these in place of heavy footage; export never sees them. See
+    /// puppetcat-host's `media::make_proxy`.
+    proxies: HashMap<String, String>,
+    /// Paths waiting for a proxy, made one at a time so the work never
+    /// takes every core from playback at once.
+    proxy_queue: VecDeque<String>,
+    /// The path being made now, and the flag that stops it.
+    proxy_running: Option<(String, Arc<AtomicBool>)>,
+    /// Proxies made in the current batch, for the message when it ends.
+    proxy_batch: usize,
     /// Envelopes, keyed by the things they are computed from. A move
     /// changes none of them, and a publish happens on every frame of one.
     waves: RefCell<HashMap<String, SharedString>>,
@@ -1074,6 +1086,10 @@ impl Studio {
             thumbs: HashMap::new(),
             strips: HashMap::new(),
             art_pending: HashSet::new(),
+            proxies: HashMap::new(),
+            proxy_queue: VecDeque::new(),
+            proxy_running: None,
+            proxy_batch: 0,
             waves: RefCell::new(HashMap::new()),
             lane_view: HashMap::new(),
             selection: Vec::new(),
@@ -1472,6 +1488,16 @@ impl Studio {
         // is drawn where the pointer has it, not where the document last
         // had it. Same flattening the session does for itself.
         let mut clips = puppetcat_export::flatten::flatten_timeline(self.project(), None);
+        // Heavy footage previews from its proxy: the same picture at the
+        // same instants, at a fraction of the decode. The clip keeps the
+        // original's shape, so it is framed exactly as the export frames it.
+        for clip in clips.iter_mut().filter(|_| self.fast_preview()) {
+            if clip.kind == puppetcat_export::ClipKind::Video
+                && let Some(proxy) = self.proxies.get(&clip.path)
+            {
+                clip.path = proxy.clone();
+            }
+        }
         let (width, height) = self.output_size();
         // Titles, painted to pictures and rejoined; see puppetcat-host's titles.
         for title in self.host.titles.clips(self.project(), width, height) {
@@ -1799,6 +1825,138 @@ impl Studio {
                 },
             );
         }
+        self.request_proxies();
+    }
+
+    /// Whether heavy footage previews from proxies: Settings > General >
+    /// Fast preview, on by default for Linux only.
+    pub fn fast_preview(&self) -> bool {
+        self.prefs.fast_preview.unwrap_or(cfg!(target_os = "linux"))
+    }
+
+    /// Turns fast preview on or off, and remembers it. Off stops the proxy
+    /// being made and previews from the originals at once; the proxies
+    /// already made stay in the cache for when it comes back on.
+    pub fn set_fast_preview(&mut self, on: bool) {
+        self.prefs.fast_preview = Some(on);
+        self.prefs.save(&self.host.dirs);
+        self.forget_proxies();
+        if on {
+            self.request_proxies();
+        }
+        self.request_preview();
+    }
+
+    /// Queues a preview proxy for every heavy video that has none, takes
+    /// the ones already in the project's cache, and starts the queue.
+    fn request_proxies(&mut self) {
+        if !self.fast_preview() {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let project = session.path().to_owned();
+        let heavy: Vec<String> = self
+            .project()
+            .media
+            .iter()
+            .filter(|item| item.kind == model::MediaKind::Video && !item.placeholder)
+            .filter(|item| !item.path.is_empty())
+            .filter(|item| match (item.width, item.height) {
+                (Some(width), Some(height)) => {
+                    media::heavy(width, height, item.frame_rate.unwrap_or(30.0))
+                }
+                _ => false,
+            })
+            .map(|item| item.path.clone())
+            .collect();
+        for path in heavy {
+            if self.proxies.contains_key(&path)
+                || self.proxy_queue.contains(&path)
+                || self.proxy_running.as_ref().is_some_and(|(running, _)| running == &path)
+            {
+                continue;
+            }
+            match media::existing_proxy(&path, &project) {
+                Some(proxy) => {
+                    self.proxies.insert(path, proxy);
+                }
+                None => self.proxy_queue.push_back(path),
+            }
+        }
+        self.pump_proxies();
+    }
+
+    /// Starts the next proxy when none is being made.
+    fn pump_proxies(&mut self) {
+        if self.proxy_running.is_some() {
+            return;
+        }
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let project = session.path().to_owned();
+        let Some(path) = self.proxy_queue.pop_front() else {
+            if self.proxy_batch > 0 {
+                self.notify("Fast preview ready", false);
+                self.proxy_batch = 0;
+            }
+            return;
+        };
+        if self.proxy_batch == 0 {
+            let waiting = self.proxy_queue.len() + 1;
+            self.notify(
+                &format!(
+                    "Making a fast preview of {waiting} clip{}",
+                    if waiting == 1 { "" } else { "s" }
+                ),
+                false,
+            );
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.proxy_running = Some((path.clone(), Arc::clone(&cancel)));
+        let mine = Arc::clone(&cancel);
+        spawn(
+            move || {
+                let made = media::make_proxy(&path, &project, &cancel);
+                (path, made)
+            },
+            move |studio, _, _, (path, made): (String, Result<String, String>)| {
+                // Stopped while it ran - a project closed or swapped, or
+                // fast preview turned off: whatever finished is in the
+                // cache for next time, and the slot already belongs to
+                // whatever came after.
+                let current = studio
+                    .proxy_running
+                    .as_ref()
+                    .is_some_and(|(_, flag)| Arc::ptr_eq(flag, &mine));
+                if !current || mine.load(Ordering::Relaxed) {
+                    return;
+                }
+                studio.proxy_running = None;
+                match made {
+                    Ok(proxy) => {
+                        studio.proxies.insert(path, proxy);
+                        studio.proxy_batch += 1;
+                        studio.request_preview();
+                    }
+                    Err(error) => eprintln!("puppetcat: proxy for {path}: {error}"),
+                }
+                studio.pump_proxies();
+            },
+        );
+    }
+
+    /// Drops every proxy and stops the one being made: the next project
+    /// has its own.
+    fn forget_proxies(&mut self) {
+        if let Some((_, cancel)) = self.proxy_running.take() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        self.proxy_queue.clear();
+        self.proxies.clear();
+        self.proxy_batch = 0;
     }
 
     /// The clip's filmstrip, with the window of the strip its cut covers:
@@ -2640,12 +2798,24 @@ impl Studio {
                 value,
                 0.5,
             ),
-            ClipField::AnimCombo => set_slot(
-                puppetcat_project::model::AnimationSlot::Combo,
-                &mut clip.animation_combo,
-                value,
-                clip.duration,
-            ),
+            ClipField::AnimCombo => {
+                // A new shape starts at its own tempo: a cycle carried over
+                // from a pulse would make a shake crawl. A whole-clip one
+                // records the clip's length, as Combos always did.
+                let before = clip.animation_combo.as_ref().map(|set| set.preset.clone());
+                set_slot(
+                    puppetcat_project::model::AnimationSlot::Combo,
+                    &mut clip.animation_combo,
+                    value,
+                    clip.duration,
+                );
+                if let Some(set) = clip.animation_combo.as_mut()
+                    && before.as_deref() != Some(set.preset.as_str())
+                {
+                    set.duration = puppetcat_project::animation::combo_cycle(&set.preset)
+                        .unwrap_or(clip.duration);
+                }
+            }
             ClipField::AnimInDuration => {
                 if let Some(set) = clip.animation_in.as_mut() {
                     set.duration = value.clamp(0.05, 60.0);
@@ -2653,6 +2823,11 @@ impl Studio {
             }
             ClipField::AnimOutDuration => {
                 if let Some(set) = clip.animation_out.as_mut() {
+                    set.duration = value.clamp(0.05, 60.0);
+                }
+            }
+            ClipField::AnimComboDuration => {
+                if let Some(set) = clip.animation_combo.as_mut() {
                     set.duration = value.clamp(0.05, 60.0);
                 }
             }
@@ -3589,6 +3764,7 @@ impl Studio {
         self.thumbs.clear();
         self.strips.clear();
         self.art_pending.clear();
+        self.forget_proxies();
         self.waves.borrow_mut().clear();
         self.range = None;
         self.sync_audio();
@@ -3777,6 +3953,7 @@ impl Studio {
         self.thumbs.clear();
         self.strips.clear();
         self.art_pending.clear();
+        self.forget_proxies();
         self.waves.borrow_mut().clear();
         self.range = None;
         self.on_start = true;
@@ -4689,6 +4866,15 @@ impl Studio {
                 .as_ref()
                 .map(|set| set.duration as f32)
                 .unwrap_or(0.5),
+            anim_combo_duration: clip
+                .animation_combo
+                .as_ref()
+                .map(|set| set.duration as f32)
+                .unwrap_or(1.0),
+            anim_combo_loops: clip
+                .animation_combo
+                .as_ref()
+                .is_some_and(|set| puppetcat_project::animation::combo_cycle(&set.preset).is_some()),
             flip_h: clip.flip_h,
             flip_v: clip.flip_v,
             blend: puppetcat_core::Blend::ALL
@@ -4948,6 +5134,7 @@ impl Studio {
                 .clone()
                 .unwrap_or_default()
                 .into(),
+            fast_preview: self.fast_preview(),
         });
         sync(&models.transcribers, Self::model_rows(&self.transcribers));
         sync(&models.voices, Self::model_rows(&self.voices));

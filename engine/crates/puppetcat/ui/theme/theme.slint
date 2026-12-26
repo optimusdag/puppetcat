@@ -22,6 +22,10 @@
 //     to the document, which is exported the same way whichever theme the
 //     window happened to be wearing.
 //
+// The desktop palette in `system.slint` is the exception that proves it: it
+// is filled at run time, and only for the chrome tokens marked
+// `System.active ? ...` below.
+//
 // To add a third theme: write the palette next door, import it here, and give
 // `dark` more than two answers to be. To fork the look wholesale: change the
 // values in a palette. Neither one touches a file outside this directory.
@@ -34,6 +38,7 @@
 //     Those are shape at a scale nobody themes, and stay where they are drawn.
 import { Dark } from "dark.slint";
 import { Light } from "light.slint";
+import { System } from "system.slint";
 
 export global Theme {
     /// Which palette every colour below is read from. Settings > Appearance
@@ -41,6 +46,10 @@ export global Theme {
     /// the tree is a property read away from it, so the window retones in a
     /// frame without anything being rebuilt.
     in-out property <bool> dark: true;
+    /// Settings > Appearance > System, on Linux: the chrome (surfaces, lines,
+    /// text, accent, danger) comes from the desktop's colour scheme instead,
+    /// through `System`, and `dark` is set to match the desktop's brightness
+    /// so everything else picks the palette that sits right with it.
 
     // ── type ─────────────────────────────────────────────────────────────
     //
@@ -115,28 +124,28 @@ export global Theme {
     out property <length> label-w: 62px;
 
     // ── surfaces ─────────────────────────────────────────────────────────
-    out property <color> panel: dark ? Dark.panel : Light.panel;
-    out property <color> raised: dark ? Dark.raised : Light.raised;
-    out property <color> well: dark ? Dark.well : Light.well;
-    out property <color> field: dark ? Dark.field : Light.field;
-    out property <color> field-hover: dark ? Dark.field-hover : Light.field-hover;
-    out property <color> field-active: dark ? Dark.field-active : Light.field-active;
+    out property <color> panel: System.active ? System.panel : dark ? Dark.panel : Light.panel;
+    out property <color> raised: System.active ? System.raised : dark ? Dark.raised : Light.raised;
+    out property <color> well: System.active ? System.well : dark ? Dark.well : Light.well;
+    out property <color> field: System.active ? System.field : dark ? Dark.field : Light.field;
+    out property <color> field-hover: System.active ? System.field-hover : dark ? Dark.field-hover : Light.field-hover;
+    out property <color> field-active: System.active ? System.field-active : dark ? Dark.field-active : Light.field-active;
 
     // hairlines
-    out property <color> line: dark ? Dark.line : Light.line;
-    out property <color> line-strong: dark ? Dark.line-strong : Light.line-strong;
+    out property <color> line: System.active ? System.line : dark ? Dark.line : Light.line;
+    out property <color> line-strong: System.active ? System.line-strong : dark ? Dark.line-strong : Light.line-strong;
 
     // text
-    out property <color> fg: dark ? Dark.fg : Light.fg;
-    out property <color> fg-muted: dark ? Dark.fg-muted : Light.fg-muted;
-    out property <color> fg-dim: dark ? Dark.fg-dim : Light.fg-dim;
+    out property <color> fg: System.active ? System.fg : dark ? Dark.fg : Light.fg;
+    out property <color> fg-muted: System.active ? System.fg-muted : dark ? Dark.fg-muted : Light.fg-muted;
+    out property <color> fg-dim: System.active ? System.fg-dim : dark ? Dark.fg-dim : Light.fg-dim;
 
     // accents
-    out property <color> accent: dark ? Dark.accent : Light.accent;
-    out property <color> accent-hover: dark ? Dark.accent-hover : Light.accent-hover;
-    out property <color> accent-soft: dark ? Dark.accent-soft : Light.accent-soft;
+    out property <color> accent: System.active ? System.accent : dark ? Dark.accent : Light.accent;
+    out property <color> accent-hover: System.active ? System.accent-hover : dark ? Dark.accent-hover : Light.accent-hover;
+    out property <color> accent-soft: System.active ? System.accent-soft : dark ? Dark.accent-soft : Light.accent-soft;
     out property <color> green: dark ? Dark.green : Light.green;
-    out property <color> on-accent: dark ? Dark.on-accent : Light.on-accent;
+    out property <color> on-accent: System.active ? System.on-accent : dark ? Dark.on-accent : Light.on-accent;
     out property <color> on-green: dark ? Dark.on-green : Light.on-green;
 
     // meter ramp
@@ -157,10 +166,10 @@ export global Theme {
     out property <color> kind-filter-well: dark ? Dark.kind-filter-well : Light.kind-filter-well;
 
     // timeline
-    out property <color> lane: dark ? Dark.lane : Light.lane;
-    out property <color> lane-alt: dark ? Dark.lane-alt : Light.lane-alt;
-    out property <color> ruler: dark ? Dark.ruler : Light.ruler;
-    out property <color> grid: dark ? Dark.grid : Light.grid;
+    out property <color> lane: System.active ? System.lane : dark ? Dark.lane : Light.lane;
+    out property <color> lane-alt: System.active ? System.lane-alt : dark ? Dark.lane-alt : Light.lane-alt;
+    out property <color> ruler: System.active ? System.ruler : dark ? Dark.ruler : Light.ruler;
+    out property <color> grid: System.active ? System.grid : dark ? Dark.grid : Light.grid;
     out property <color> playhead: dark ? Dark.playhead : Light.playhead;
     out property <color> wave: dark ? Dark.wave : Light.wave;
 
@@ -184,14 +193,14 @@ export global Theme {
     out property <color> on-scrim: dark ? Dark.on-scrim : Light.on-scrim;
 
     // destructive
-    out property <color> danger: dark ? Dark.danger : Light.danger;
-    out property <color> danger-soft: dark ? Dark.danger-soft : Light.danger-soft;
+    out property <color> danger: System.active ? System.danger : dark ? Dark.danger : Light.danger;
+    out property <color> danger-soft: System.active ? System.danger-soft : dark ? Dark.danger-soft : Light.danger-soft;
     out property <color> danger-wash: dark ? Dark.danger-wash : Light.danger-wash;
     out property <color> danger-edge: dark ? Dark.danger-edge : Light.danger-edge;
 
     // the window ground the panes float on
-    out property <color> page: dark ? Dark.page : Light.page;
-    out property <color> page-fg-muted: dark ? Dark.page-fg-muted : Light.page-fg-muted;
+    out property <color> page: System.active ? System.page : dark ? Dark.page : Light.page;
+    out property <color> page-fg-muted: System.active ? System.page-fg-muted : dark ? Dark.page-fg-muted : Light.page-fg-muted;
 
     // ── content ──────────────────────────────────────────────────────────
     //

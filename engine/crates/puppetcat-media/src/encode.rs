@@ -41,6 +41,9 @@ pub struct EncodeOptions {
     pub crf: u8,
     /// Output pixel format. `yuv420p` is what players actually accept.
     pub pixel_format: String,
+    /// Frames between keyframes; `None` is about two seconds. Shorter makes
+    /// a file quicker to land on any frame of, at some cost in size.
+    pub keyframe_interval: Option<u32>,
 }
 
 impl Default for EncodeOptions {
@@ -50,6 +53,7 @@ impl Default for EncodeOptions {
             preset: "medium".to_owned(),
             crf: 18,
             pixel_format: "yuv420p".to_owned(),
+            keyframe_interval: None,
         }
     }
 }
@@ -132,7 +136,12 @@ impl Encoder {
         // pointer moves; a keyframe every couple of seconds is what makes
         // that keep up rather than freeze on the last frame it managed
         // while the audio - which has no such dependency - keeps playing.
-        video.set_gop((fps.numerator() * 2 / fps.denominator()).max(1) as u32);
+        video.set_gop(
+            options
+                .keyframe_interval
+                .unwrap_or((fps.numerator() * 2 / fps.denominator()).max(1) as u32)
+                .max(1),
+        );
         if global_header {
             video.set_flags(ffmpeg::codec::Flags::GLOBAL_HEADER);
         }
@@ -195,6 +204,15 @@ impl Encoder {
             match self.encoder.receive_packet(&mut packet) {
                 Ok(()) => {
                     packet.set_stream(0);
+                    // One frame lasts one tick of the encoder's 1/fps clock.
+                    // libx264 leaves it at zero, and the muxer then gives
+                    // the last frame no length: the file reads a frame
+                    // short, and its average rate comes out at n/(n-1) of
+                    // the real one (60.5 for 60) - the rate a reader maps
+                    // times to frames with.
+                    if packet.duration() <= 0 {
+                        packet.set_duration(1);
+                    }
                     packet.rescale_ts(self.encoder_time_base, self.stream_time_base);
                     packet
                         .write_interleaved(&mut self.output)

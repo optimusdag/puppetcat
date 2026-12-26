@@ -330,6 +330,22 @@ impl ReaderPool {
             return Ok(frame);
         }
 
+        // A still is one frame, read from a fresh reader and never through a
+        // seek: FFmpeg's `image2` demuxer (every JPEG) answers a seek, even
+        // one to zero, by decoding nothing at all afterwards. Its single
+        // frame is cached, so this costs one open per cache miss.
+        if facts.still {
+            let mut reader = Reader::open(path, width, height, chain, pre, rate, 0)?;
+            let frame = reader
+                .next_frame(rate)?
+                .map(|(_, frame)| Arc::new(frame))
+                .ok_or_else(|| crate::error::Error::NoFrame {
+                    path: path.to_path_buf(),
+                })?;
+            self.remember(key, Arc::clone(&frame));
+            return Ok(frame);
+        }
+
         let shared = self.reader(path, width, height, chain, pre, rate, target)?;
         let mut reader = shared.lock().map_err(|_| crate::error::Error::NoFrame {
             path: path.to_path_buf(),
@@ -544,6 +560,39 @@ impl ReaderPool {
 mod tests {
     use super::*;
     use crate::encode::{EncodeOptions, Encoder, FrameSink};
+
+    /// A photo-sized JPEG: big and detailed enough that the demuxer has to
+    /// read past its probe buffer, which is what makes a seek lose it.
+    fn photo_jpeg(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("{name}-{}.jpg", std::process::id()));
+        let (w, h) = (2624u32, 3498u32);
+        let mut frame = Frame::black(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let n = (x.wrapping_mul(2_654_435_761) ^ y.wrapping_mul(40_503)) as u8;
+                frame.set_pixel(x, y, [n, (x % 256) as u8, (y % 256) as u8, 255]);
+            }
+        }
+        std::fs::write(&path, crate::encode::jpeg(&frame, 95).expect("encodes")).expect("writes");
+        path
+    }
+
+    #[test]
+    fn a_photo_jpeg_still_is_served_at_any_time() {
+        let path = photo_jpeg("puppetcat-pool-photo");
+        let pool = ReaderPool::new(64 * 1024 * 1024, 2);
+        for seconds in [0, 3, 0] {
+            let frame = pool
+                .frame_at(&path, Rational::from_int(seconds), 270, 360, true, None, None)
+                .expect("a still has a frame at every time");
+            assert_eq!((frame.width(), frame.height()), (270, 360));
+        }
+        // And again once the cache has forgotten it.
+        let small = ReaderPool::new(1, 1);
+        assert!(small.frame_at(&path, Rational::ZERO, 270, 360, true, None, None).is_ok());
+        assert!(small.frame_at(&path, Rational::ZERO, 270, 360, true, None, None).is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn the_access_policy_rolls_forward_and_seeks_backward() {

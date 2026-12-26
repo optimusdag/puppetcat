@@ -198,7 +198,8 @@ pub enum AnimationSlot {
 pub struct ClipAnimation {
     /// The shape's name, e.g. "Fade".
     pub preset: String,
-    /// Seconds the shape takes, for In and Out; ignored by a Combo.
+    /// Seconds the shape takes, for In and Out; for a looping Combo, one
+    /// cycle (a whole-clip Combo ignores it). See the `animation` module.
     pub duration: f64,
 }
 

@@ -2,10 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Jareer and Concat contributors
 
 import { Theme } from "../theme/theme.slint";
+import { System } from "../theme/system.slint";
 import { Glyph, Icon } from "../icons.slint";
 import { Button, DialogRow, DialogSection, Field, Modal, Progress } from "../primitives/modal.slint";
 import { IconButton } from "../primitives/panel.slint";
 import { SegmentedControl } from "../primitives/segmented-control.slint";
+import { Switch } from "../inspector/controls.slint";
 import { PaneScroll } from "../workspace/pane.slint";
 
 // Settings: a fixed-height sheet with a column of pages down the side. The
@@ -55,6 +57,8 @@ export struct SettingsData {
     /// the user asked for it. Blank means "render in place" - the field's
     /// placeholder says so.
     temp-export-folder: string,
+    /// Heavy footage previews from small proxy copies.
+    fast-preview: bool,
 }
 
 // Accuracy, as pips rather than a number: five little bars say "third of five"
@@ -374,8 +378,11 @@ export component SettingsDialog inherits Modal {
     /// say "the other one"; a page with two named options can say which one is
     /// on, which is the whole reason it moved in here.
     callback theme-changed(dark: bool);
+    /// The third option, where the desktop offers one: its own colours.
+    callback theme-system();
     callback temp-export-folder-edited(path: string);
     callback temp-export-folder-browse();
+    callback fast-preview-changed(on: bool);
     callback transcribe-language-changed(index: int);
     callback model-activated(id: string);
     callback model-download(id: string);
@@ -510,6 +517,38 @@ export component SettingsDialog inherits Modal {
                 }
             }
 
+            // 4K and high-frame-rate footage - most phone video now - can
+            // take several times its own length to decode on a handheld or
+            // an older machine, so the monitor falls behind whatever the
+            // preview size. A proxy is a small copy made once, read in its
+            // place; export always reads the original.
+            if root.data.tab == 0: DialogSection {
+                title: "Preview";
+
+                DialogRow {
+                    label: "Fast preview";
+                    Rectangle { horizontal-stretch: 1; }
+                    VerticalLayout {
+                        alignment: center;
+                        Switch {
+                            checked: root.data.fast-preview;
+                            toggled(on) => { root.fast-preview-changed(on); }
+                        }
+                    }
+                }
+
+                Text {
+                    text: "Previews heavy footage (bigger than 720p at 30 fps)"
+                        + " from a small copy made once in the background and"
+                        + " kept in the project's cache. Exports always use the"
+                        + " original files. Turn it off on a computer that plays"
+                        + " your footage smoothly as it is.";
+                    color: Theme.fg-muted;
+                    font-size: Theme.fs-sm;
+                    wrap: word-wrap;
+                }
+            }
+
             // Read straight off the Theme global rather than through
             // SettingsData: the theme is not editor state — it is one bool
             // that every colour in the tree already binds to — and routing it
@@ -520,16 +559,25 @@ export component SettingsDialog inherits Modal {
                 first: true;
                 title: "Theme";
 
+                // "System" leads where there is one: it is the answer that
+                // agrees with every other window on the desktop.
                 SegmentedControl {
-                    options: ["Dark", "Light"];
-                    current: Theme.dark ? 0 : 1;
-                    changed(index) => { root.theme-changed(index == 0); }
+                    options: System.available ? ["System", "Dark", "Light"] : ["Dark", "Light"];
+                    current: (System.available ? 1 : 0) + (System.active ? -1 : Theme.dark ? 0 : 1);
+                    changed(index) => {
+                        if (System.available && index == 0) {
+                            root.theme-system();
+                        } else {
+                            root.theme-changed(index == (System.available ? 1 : 0));
+                        }
+                    }
                 }
 
                 Text {
                     text: "Dark is the edit's own room — a bright window "
                         + "beside the picture changes how the picture reads. "
-                        + "Light is here for the rooms that are already lit.";
+                        + "Light is here for the rooms that are already lit."
+                        + (System.available ? " System wears the desktop's own colour scheme, and follows it when it changes." : "");
                     color: Theme.fg-muted;
                     font-size: Theme.fs-sm;
                     wrap: word-wrap;

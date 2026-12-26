@@ -17,6 +17,7 @@ import "fonts/Synonym-Medium.ttf";
 import "fonts/Synonym-SemiBold.ttf";
 
 import { Theme } from "theme/theme.slint";
+import { System } from "theme/system.slint";
 import { Bezier, Curves, Fmt, Payload } from "util.slint";
 import { EffectData } from "demo/effects-panel.slint";
 import { Glyph } from "icons.slint";
@@ -52,7 +53,7 @@ import {
 
 // Re-exported so main.rs can reach the globals and the struct.
 export {
-    Curves, Fmt, Payload, Theme, Bezier, Editor,
+    Curves, Fmt, Payload, Theme, System, Bezier, Editor,
     AppliedEntryData, AppliedParamData, CatalogueEntryData, ParamFormat,
     DockDivider, DockSide, PaneKind, SeatBox,
     EffectData, MediaFilter, MediaItemData, MediaKind,
@@ -223,8 +224,11 @@ callback export-closed();
     callback settings-page-changed(index: int);
     callback settings-language-changed(index: int);
     callback settings-theme-changed(dark: bool);
+    /// Settings > Appearance > System: follow the desktop's colour scheme.
+    callback settings-theme-system();
     callback settings-temp-export-folder-edited(path: string);
     callback settings-temp-export-folder-browse();
+    callback settings-fast-preview-changed(on: bool);
     callback settings-transcribe-language-changed(index: int);
     callback model-activated(id: string);
     callback model-download(id: string);
@@ -523,8 +527,10 @@ callback export-closed();
         page-changed(index) => { root.settings-page-changed(index); }
         language-changed(index) => { root.settings-language-changed(index); }
         theme-changed(dark) => { root.settings-theme-changed(dark); }
+        theme-system => { root.settings-theme-system(); }
         temp-export-folder-edited(path) => { root.settings-temp-export-folder-edited(path); }
         temp-export-folder-browse => { root.settings-temp-export-folder-browse(); }
+        fast-preview-changed(on) => { root.settings-fast-preview-changed(on); }
         transcribe-language-changed(index) => {
             root.settings-transcribe-language-changed(index);
         }

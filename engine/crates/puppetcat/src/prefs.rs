@@ -17,6 +17,10 @@ const FILE: &str = "settings.json";
 pub struct Preferences {
     /// The dark theme. `None` is the app's default, which is light.
     pub dark: Option<bool>,
+    /// Settings > Appearance > System (Linux): the desktop's colour scheme
+    /// rather than `dark`'s. `None` follows it on a fresh install, where
+    /// no theme was ever chosen; see desktop_theme.rs.
+    pub system_theme: Option<bool>,
     /// The chosen transcriber model id, e.g. "base.en".
     pub transcriber_model: Option<String>,
     /// The chosen speech model id.
@@ -34,6 +38,11 @@ pub struct Preferences {
     /// writing - an external or network drive, say - and only the already-
     /// finished file need cross it.
     pub temp_export_folder: Option<String>,
+    /// Fast preview: heavy footage previews from a small proxy copy, made
+    /// once in the project's cache (see Studio's proxies). `None` is the
+    /// platform's default - on for Linux, where a handheld's CPU cannot
+    /// decode 4K HEVC in real time, off elsewhere.
+    pub fast_preview: Option<bool>,
 }
 
 impl Preferences {

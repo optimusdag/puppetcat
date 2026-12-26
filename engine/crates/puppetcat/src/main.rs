@@ -32,6 +32,7 @@ mod ui {
 
 mod bridge;
 mod chips;
+mod desktop_theme;
 mod dock;
 mod format;
 mod gpu;
@@ -147,6 +148,14 @@ fn main() -> Result<(), slint::PlatformError> {
     let studio = Studio::new(host);
     let dark = studio.prefs.dark.unwrap_or(false);
     app.global::<Theme>().set_dark(dark);
+    // The desktop's scheme, where it has one: chosen in Settings, or on a
+    // fresh install where nobody has picked a theme yet.
+    let desktop = desktop_theme::read();
+    app.global::<System>().set_available(desktop.is_some());
+    if studio.prefs.system_theme.unwrap_or(studio.prefs.dark.is_none()) {
+        desktop_theme::apply(&app, desktop.as_ref());
+    }
+    let _desktop_watch = desktop_theme::watch(&app);
 
     let shell = Rc::new(Shell {
         app: app.as_weak(),
@@ -1001,9 +1010,27 @@ fn main() -> Result<(), slint::PlatformError> {
     app.on_settings_theme_changed({
         move |dark| {
             Shell::with(|shell, app| {
+                desktop_theme::apply(&app, None);
                 app.global::<Theme>().set_dark(dark);
                 let mut studio = shell.studio.borrow_mut();
                 studio.prefs.dark = Some(dark);
+                if app.global::<System>().get_available() {
+                    studio.prefs.system_theme = Some(false);
+                }
+                studio.prefs.save(&studio.host.dirs);
+            });
+        }
+    });
+    app.on_settings_theme_system({
+        move || {
+            Shell::with(|shell, app| {
+                let Some(theme) = desktop_theme::read() else {
+                    app.global::<System>().set_available(false);
+                    return;
+                };
+                desktop_theme::apply(&app, Some(&theme));
+                let mut studio = shell.studio.borrow_mut();
+                studio.prefs.system_theme = Some(true);
                 studio.prefs.save(&studio.host.dirs);
             });
         }
@@ -1227,6 +1254,9 @@ fn main() -> Result<(), slint::PlatformError> {
         state.prefs.temp_export_folder = (!path.is_empty()).then(|| path.to_owned());
         state.prefs.save(&state.host.dirs);
     }));
+    app.on_settings_fast_preview_changed(on_window!(|state, on: bool| {
+        state.set_fast_preview(on);
+    }));
     app.on_settings_temp_export_folder_browse(on_window!(|state| {
         let mut dialog = rfd::FileDialog::new().set_title("Render exports to");
         if let Some(folder) = &state.prefs.temp_export_folder {
@@ -1393,7 +1423,14 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut result = slint::Image::default();
             Shell::with(|shell, app| {
                 let theme = app.global::<Theme>();
-                let key = format!("{}{payload}", if theme.get_dark() { 'd' } else { 'l' });
+                // Keyed by the colours the chip is drawn in, not by the
+                // theme's name: the desktop's palette can change under it.
+                let key = format!(
+                    "{:?}{:?}{:?}{payload}",
+                    theme.get_accent(),
+                    theme.get_field(),
+                    theme.get_kind_video()
+                );
                 if let Some(chip) = chips.borrow().get(&key) {
                     result = chip.clone();
                     return;

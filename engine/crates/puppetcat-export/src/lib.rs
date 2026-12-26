@@ -3137,6 +3137,70 @@ mod tests {
     /// corners included, rather than sitting in it as a square. Skips
     /// silently without FFmpeg.
     #[test]
+    fn a_still_after_a_film_on_the_same_lane_replaces_its_last_frame() {
+        use puppetcat_core::frame::Frame;
+        use puppetcat_media::{EncodeOptions, Encoder, FrameSink};
+
+        let dir = std::env::temp_dir();
+        let tag = std::process::id();
+        let film = dir.join(format!("puppetcat-film-then-still-{tag}.mp4"));
+        let Ok(mut enc) =
+            Encoder::create(&film, 64, 48, FrameRate::THIRTY, &EncodeOptions::default())
+        else {
+            return; // no ffmpeg here
+        };
+        for _ in 0..30 {
+            let mut frame = Frame::black(64, 48);
+            frame.fill([255, 0, 0, 255]);
+            enc.write_frame(&frame).expect("writes");
+        }
+        enc.finish().expect("finishes");
+        let mut green = Frame::black(64, 48);
+        green.fill([0, 255, 0, 255]);
+        let jpeg = dir.join(format!("puppetcat-film-then-still-{tag}.jpg"));
+        std::fs::write(&jpeg, puppetcat_media::jpeg(&green, 90).expect("jpeg")).expect("writes");
+        let png = dir.join(format!("puppetcat-film-then-still-{tag}.png"));
+        std::fs::write(&png, puppetcat_media::png(&green).expect("png")).expect("writes");
+
+        for still in [&jpeg, &png] {
+            let mut a = clip("video", 0, 0.0, 1.0, 0.0);
+            a.path = film.to_string_lossy().into_owned();
+            a.media_width = Some(64);
+            a.media_height = Some(48);
+            let mut b = clip("image", 0, 1.0, 1.0, 0.0);
+            b.path = still.to_string_lossy().into_owned();
+            b.media_width = Some(64);
+            b.media_height = Some(48);
+
+            let pool = puppetcat_media::ReaderPool::new(16 * 1024 * 1024, 2);
+            let centre = (24 * 64 + 32) * 4;
+            for time in [0.5, 1.0, 1.5, 1.9] {
+                let request = PreviewFrameRequest {
+                    time,
+                    width: 64,
+                    height: 48,
+                    rate_num: 30,
+                    rate_den: 1,
+                    clips: vec![a.clone(), b.clone()],
+                };
+                let bytes = preview_frame(&pool, &request).expect("previews");
+                let pixel = &bytes[centre..centre + 3];
+                if time < 1.0 {
+                    assert!(pixel[0] > 200 && pixel[1] < 60, "{still:?} at {time}: {pixel:?}");
+                } else {
+                    assert!(
+                        pixel[1] > 200 && pixel[0] < 60,
+                        "{still:?} at {time} still shows the film: {pixel:?}"
+                    );
+                }
+            }
+        }
+        for path in [&film, &jpeg, &png] {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    #[test]
     fn a_one_pixel_black_still_covers_a_wide_frame() {
         use puppetcat_core::frame::Frame;
         use puppetcat_media::{DecodeOptions, Decoder, EncodeOptions, Encoder, FrameSink};

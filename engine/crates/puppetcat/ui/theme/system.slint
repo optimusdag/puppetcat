@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 PuppetCat contributors
+
+// The desktop's palette — the third answer `Theme` can give, and the only one
+// whose values are not written down here.
+//
+// Settings > Appearance > System (Linux) fills it from the desktop's colour
+// scheme (src/desktop_theme.rs reads KDE's kdeglobals and maps it), and keeps
+// it in step when the scheme changes. The values below are placeholders that
+// are never shown: `active` is false until Rust has written a real palette.
+//
+// It covers the interface's chrome and nothing else: the surface ladder, the
+// hairlines, the text, the accent, the destructive red, and the timeline's
+// floor (lanes, ruler, grid), which is a surface like any other. The colours
+// that name things — the media kinds, the clip ink, the meters, the
+// playhead, the stage — stay with the dark or light palette, whichever one
+// matches the desktop's brightness (`Theme.dark` follows it), because they
+// mean the same thing on every desktop.
+//
+// The mapping keeps the rules dark.slint writes down: `page` under every
+// surface, the ladder in order, and `on-accent` legible on the accent.
+export global System {
+    /// Whether the chrome tokens in `Theme` read from here.
+    in-out property <bool> active: false;
+    /// Whether this machine has a desktop palette to offer, which is what
+    /// puts "System" in the theme picker.
+    in-out property <bool> available: false;
+
+    in-out property <color> page: #000000;
+    in-out property <color> page-fg-muted: #808080;
+    in-out property <color> well: #000000;
+    in-out property <color> panel: #000000;
+    in-out property <color> raised: #000000;
+    in-out property <color> field: #000000;
+    in-out property <color> field-hover: #000000;
+    in-out property <color> field-active: #000000;
+    in-out property <color> line: #ffffff1a;
+    in-out property <color> line-strong: #ffffff33;
+    in-out property <color> fg: #ffffff;
+    in-out property <color> fg-muted: #808080;
+    in-out property <color> fg-dim: #606060;
+    in-out property <color> accent: #808080;
+    in-out property <color> accent-hover: #909090;
+    in-out property <color> accent-soft: #80808033;
+    in-out property <color> on-accent: #000000;
+    in-out property <color> danger: #ff0000;
+    in-out property <color> danger-soft: #ff000024;
+    in-out property <color> lane: #000000;
+    in-out property <color> lane-alt: #000000;
+    in-out property <color> ruler: #000000;
+    in-out property <color> grid: #ffffff24;
+}

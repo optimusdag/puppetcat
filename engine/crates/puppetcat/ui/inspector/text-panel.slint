@@ -43,6 +43,10 @@ export component TextPanel inherits VerticalLayout {
     property <float> offset-y;
     property <int> weight-index;
     property <int> family-index;
+    property <bool> italic;
+    property <bool> shadow;
+    property <bool> plated;
+    property <int> align-index;
 
     property <[float]> weights: [400, 500, 600, 700];
 
@@ -58,6 +62,11 @@ export component TextPanel inherits VerticalLayout {
             : root.selected.font-weight >= 600 ? 2
             : root.selected.font-weight >= 500 ? 1 : 0;
         root.family-index = root.selected.font-family == "Synonym" ? 1 : 0;
+        root.italic = root.selected.italic;
+        root.shadow = root.selected.shadow;
+        root.plated = root.selected.plated;
+        root.align-index = root.selected.align == TextAlignment.right ? 2
+            : root.selected.align == TextAlignment.center ? 1 : 0;
     }
 
     init => { root.seed(); }
@@ -88,6 +97,21 @@ export component TextPanel inherits VerticalLayout {
                 border-color: body.has-focus ? Theme.accent : Theme.line;
                 clip: true;
 
+                // Typing assigns `text`, which ends its binding to the
+                // clip; these put it back. Another clip always gets its own
+                // words, dropping an edit not yet committed - clicking a
+                // clip does not take focus, and a late commit would write
+                // this clip's words into that one. The same clip's words
+                // changing (undo, an agent) show unless they are being typed.
+                property <string> clip-id: root.selected.id;
+                property <string> clip-content: root.selected.content;
+                changed clip-id => { body.text = self.clip-content; }
+                changed clip-content => {
+                    if (!body.has-focus) {
+                        body.text = self.clip-content;
+                    }
+                }
+
                 body := TextInput {
                     x: 8px;
                     y: 6px;
@@ -106,7 +130,7 @@ export component TextPanel inherits VerticalLayout {
                     // Committed on the way out rather than per keystroke, so a
                     // title being typed is one change and not forty.
                     changed has-focus => {
-                        if (!self.has-focus) {
+                        if (!self.has-focus && self.text != root.selected.content) {
                             root.set-text(ClipTextField.content, self.text);
                             root.commit();
                         }
@@ -161,7 +185,7 @@ export component TextPanel inherits VerticalLayout {
 
         SwitchRow {
             label: "Italic";
-            checked: root.selected.italic;
+            checked <=> root.italic;
             toggled(on) => { root.set(ClipField.italic, on ? 1 : 0); root.commit(); }
         }
         }
@@ -197,7 +221,7 @@ export component TextPanel inherits VerticalLayout {
 
         SwitchRow {
             label: "Drop shadow";
-            checked: root.selected.shadow;
+            checked <=> root.shadow;
 
             HelpButton {
                 open: root.shadow-help;
@@ -214,7 +238,7 @@ export component TextPanel inherits VerticalLayout {
 
         SwitchRow {
             label: "Plate";
-            checked: root.selected.plated;
+            checked <=> root.plated;
 
             HelpButton {
                 open: root.plate-help;
@@ -298,8 +322,7 @@ export component TextPanel inherits VerticalLayout {
         Row {
             SegmentedControl {
                 options: ["Left", "Center", "Right"];
-                current: root.selected.align == TextAlignment.right ? 2
-                    : root.selected.align == TextAlignment.center ? 1 : 0;
+                current <=> root.align-index;
                 changed(index) => { root.set(ClipField.align, index); root.commit(); }
             }
         }

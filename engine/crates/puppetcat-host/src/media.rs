@@ -120,14 +120,16 @@ const IMAGE_EXTENSIONS: &[&str] = &[
 /// stream, usually with a frame rate of 25/1 invented by the demuxer.
 ///
 /// The duration check is what separates a still from an animation. An animated
-/// GIF or WebP reports a duration; a single image does not. It is a heuristic,
+/// GIF or WebP reports a duration of two frames or more; a single image
+/// reports none, or exactly one frame - FFmpeg's `image2` demuxer, which reads
+/// JPEGs, states one frame at its invented 25 fps (0.04s). It is a heuristic,
 /// and a deliberately conservative one - misreading an animation as a still
 /// shows its first frame rather than failing.
 fn classify(info: &puppetcat_media::MediaInfo) -> puppetcat_project::model::MediaKind {
     use puppetcat_project::model::MediaKind;
-    if info.video.is_none() {
+    let Some(video) = &info.video else {
         return MediaKind::Audio;
-    }
+    };
 
     let extension = info
         .path
@@ -136,10 +138,22 @@ fn classify(info: &puppetcat_media::MediaInfo) -> puppetcat_project::model::Medi
         .unwrap_or_default()
         .to_ascii_lowercase();
 
-    if IMAGE_EXTENSIONS.contains(&extension.as_str()) && info.duration.is_none() {
+    let duration = info.duration.map(|duration| duration.as_f64());
+    let fps = video.frame_rate.fps().as_f64();
+    if IMAGE_EXTENSIONS.contains(&extension.as_str()) && at_most_one_frame(duration, fps) {
         MediaKind::Image
     } else {
         MediaKind::Video
+    }
+}
+
+/// No duration, or no longer than a single frame at `fps`: what a still
+/// looks like to a demuxer. Half a frame of slack absorbs rounding in the
+/// container's time base.
+fn at_most_one_frame(duration: Option<f64>, fps: f64) -> bool {
+    match duration {
+        None => true,
+        Some(seconds) => fps > 0.0 && seconds * fps <= 1.5,
     }
 }
 
@@ -241,6 +255,155 @@ pub fn peaks(path: &str, project: Option<&str>) -> Result<puppetcat_media::peaks
         let _ = std::fs::write(file, peaks.encode());
     }
     Ok(peaks)
+}
+
+// ── proxies ──────────────────────────────────────────────────────────────
+//
+// A proxy is a small, cheap-to-decode copy of a heavy video - 4K HEVC from
+// a phone takes several times its own length to decode on a handheld's
+// CPU, a 540p H.264 copy a twentieth of it. The monitor and playback read
+// the proxy where one is ready; export always reads the original. The copy
+// is made once, in the project's `cache/`, and is the same picture at the
+// same instants: decoded upright, paced to a constant rate from the
+// original's own timestamps, so a source time means the same frame in both.
+
+/// The proxy's short side, in pixels.
+const PROXY_SHORT_SIDE: u32 = 540;
+/// The proxy's long side at most, for a very wide or tall frame.
+const PROXY_LONG_SIDE: u32 = 960;
+/// The fastest rate a proxy keeps; a 120 fps phone clip previews at this.
+const PROXY_MAX_FPS: f64 = 30.0;
+
+/// Whether `summary` is footage heavy enough to preview from a proxy:
+/// more pixels a second than 720p at 30 fps. Stills and sound never are.
+pub fn needs_proxy(summary: &MediaSummary) -> bool {
+    use puppetcat_project::model::MediaKind;
+    summary.kind == MediaKind::Video
+        && summary
+            .video
+            .as_ref()
+            .is_some_and(|video| heavy(video.width, video.height, video.frame_rate))
+}
+
+/// [`needs_proxy`] from a media item's recorded shape, for callers that
+/// hold the document rather than a fresh probe.
+pub fn heavy(width: u32, height: u32, frame_rate: f64) -> bool {
+    f64::from(width) * f64::from(height) * frame_rate.max(1.0) > 1280.0 * 720.0 * 30.5
+}
+
+/// The cache filename for `path`'s proxy. The file's size and modification
+/// time ride in it, so a file replaced under the same name gets a new proxy
+/// rather than yesterday's picture.
+fn proxy_key(path: &str) -> String {
+    let stamp = std::fs::metadata(path)
+        .map(|meta| {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |since| since.as_secs());
+            format!("{}:{modified}", meta.len())
+        })
+        .unwrap_or_default();
+    format!(
+        "{:016x}-p{PROXY_SHORT_SIDE}.mp4",
+        fnv1a(format!("{path}\0{stamp}").as_bytes())
+    )
+}
+
+/// `path`'s finished proxy in `project`, if one has been made.
+pub fn existing_proxy(path: &str, project: &str) -> Option<String> {
+    let file = artwork_file(project, &proxy_key(path)).ok()?;
+    file.is_file().then(|| file.to_string_lossy().into_owned())
+}
+
+/// The proxy's size for a displayed `width` by `height`: the short side at
+/// [`PROXY_SHORT_SIDE`], never upscaled, even on both axes.
+fn proxy_size(width: u32, height: u32) -> (u32, u32) {
+    let (short, long) = (width.min(height).max(1), width.max(height).max(1));
+    let scale = (f64::from(PROXY_SHORT_SIDE) / f64::from(short))
+        .min(f64::from(PROXY_LONG_SIDE) / f64::from(long))
+        .min(1.0);
+    let even = |side: u32| ((f64::from(side) * scale).round() as u32).max(2) & !1;
+    (even(width), even(height))
+}
+
+/// Makes `path`'s proxy in `project` and returns where it is, or the one
+/// already there. Written beside the final name and moved into place
+/// whole, so a cancelled or crashed run never leaves a half file to be
+/// served. Stops early, with an error, when `cancel` is raised.
+pub fn make_proxy(
+    path: &str,
+    project: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<String, String> {
+    use puppetcat_core::time::FrameRate;
+    use puppetcat_media::{EncodeOptions, Encoder, FrameSink};
+    use std::sync::atomic::Ordering;
+
+    if let Some(done) = existing_proxy(path, project) {
+        return Ok(done);
+    }
+    let file = artwork_file(project, &proxy_key(path))?;
+    let summary = probe(path)?;
+    let video = summary
+        .video
+        .as_ref()
+        .ok_or_else(|| format!("{path} has no picture to make a proxy of"))?;
+    let (width, height) = proxy_size(video.width, video.height);
+    let rate = if video.frame_rate > PROXY_MAX_FPS + 0.5 {
+        FrameRate::THIRTY
+    } else {
+        puppetcat_media::probe(path)
+            .ok()
+            .and_then(|info| info.video.map(|video| video.frame_rate))
+            .unwrap_or(FrameRate::THIRTY)
+    };
+
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let partial = file.with_extension("partial.mp4");
+    let result = (|| -> Result<(), String> {
+        let options = DecodeOptions::default()
+            .scaled_to(width, height)
+            .at_rate(rate)
+            .threaded();
+        let mut decoder = Decoder::open(path, &options).map_err(describe)?;
+        let mut encoder = Encoder::create(
+            &partial,
+            width,
+            height,
+            rate,
+            &EncodeOptions {
+                // Fast to make and, above all, fast to decode; a keyframe
+                // every half second keeps a scrub's roll-forward short.
+                preset: "veryfast".to_owned(),
+                crf: 26,
+                keyframe_interval: Some(15),
+                ..EncodeOptions::default()
+            },
+        )
+        .map_err(describe)?;
+        while let Some(frame) = decoder.next_frame().map_err(describe)? {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_owned());
+            }
+            encoder.write_frame(&frame).map_err(describe)?;
+        }
+        encoder.finish().map_err(describe)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            std::fs::rename(&partial, &file).map_err(|error| error.to_string())?;
+            Ok(file.to_string_lossy().into_owned())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&partial);
+            Err(error)
+        }
+    }
 }
 
 /// The cache filename for one file's peaks.
@@ -514,6 +677,96 @@ mod tests {
             read_artwork(&project, "poster.jpg").expect("reads"),
             b"jpeg"
         );
+        let _ = std::fs::remove_dir_all(&scratch);
+    }
+
+    #[test]
+    fn one_frame_is_a_still_and_two_are_an_animation() {
+        assert!(at_most_one_frame(None, 25.0));
+        // image2's JPEG: one frame at 25 fps.
+        assert!(at_most_one_frame(Some(0.04), 25.0));
+        assert!(!at_most_one_frame(Some(0.08), 25.0));
+        assert!(!at_most_one_frame(Some(2.0), 10.0));
+        assert!(!at_most_one_frame(Some(0.04), 0.0));
+    }
+
+    #[test]
+    fn a_jpeg_imports_as_an_image() {
+        use puppetcat_project::model::MediaKind;
+
+        let path =
+            std::env::temp_dir().join(format!("puppetcat-still-test-{}.jpg", std::process::id()));
+        let mut frame = Frame::black(64, 48);
+        frame.fill([200, 40, 40, 255]);
+        let bytes = puppetcat_media::jpeg(&frame, 90).expect("encodes");
+        std::fs::write(&path, bytes).expect("writes");
+
+        let summary = probe(&path.to_string_lossy()).expect("probes");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(summary.kind, MediaKind::Image, "{summary:?}");
+    }
+
+    #[test]
+    fn a_proxy_shows_the_same_picture_at_the_same_instant() {
+        use puppetcat_core::time::FrameRate;
+        use puppetcat_media::{EncodeOptions, Encoder, FrameSink, ReaderPool};
+        use std::sync::atomic::AtomicBool;
+
+        let scratch =
+            std::env::temp_dir().join(format!("puppetcat-proxy-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&scratch);
+        std::fs::create_dir_all(&scratch).expect("scratch dir");
+        std::fs::write(scratch.join("puppetcat.json"), b"{}").expect("a project");
+        let project = scratch.to_string_lossy().into_owned();
+
+        // Heavier than 720p30, and a different red every frame, so a proxy
+        // that slipped a frame against its original would show it.
+        let film = scratch.join("film.mp4");
+        let rate = FrameRate::new(Rational::from_int(60));
+        let mut encoder = Encoder::create(&film, 1280, 960, rate, &EncodeOptions::default())
+            .expect("encodes");
+        for index in 0..120u32 {
+            let mut frame = Frame::black(1280, 960);
+            frame.fill([(index * 2) as u8, 40, 200, 255]);
+            encoder.write_frame(&frame).expect("writes");
+        }
+        encoder.finish().expect("finishes");
+        let film = film.to_string_lossy().into_owned();
+
+        let summary = probe(&film).expect("probes");
+        assert!(needs_proxy(&summary), "1280x960 at 60 fps wants a proxy");
+        assert_eq!(existing_proxy(&film, &project), None);
+
+        let made = make_proxy(&film, &project, &AtomicBool::new(false)).expect("a proxy");
+        assert_eq!(existing_proxy(&film, &project).as_deref(), Some(made.as_str()));
+        let small = probe(&made).expect("probes the proxy");
+        let video = small.video.as_ref().expect("a picture");
+        assert_eq!((video.width, video.height), (720, 540));
+        assert!((video.frame_rate - 30.0).abs() < 0.01, "proxy at {} fps", video.frame_rate);
+        assert!(!needs_proxy(&small), "a proxy never wants one of its own");
+
+        let pool = ReaderPool::new(64 * 1024 * 1024, 4);
+        for seconds in [0.0, 0.5, 1.0, 1.5, 1.9] {
+            let time = Rational::approximate(seconds).unwrap();
+            let red = |path: &str| {
+                let frame = pool
+                    .frame_at(Path::new(path), time, 64, 48, false, None, None)
+                    .expect("a frame");
+                frame.pixel(32, 24).expect("in range")[0]
+            };
+            let (original, proxy) = (red(&film), red(&made));
+            assert!(
+                original.abs_diff(proxy) <= 8,
+                "at {seconds}s the original shows red {original}, the proxy {proxy}"
+            );
+        }
+
+        // A cancelled run leaves nothing behind to be served.
+        let other = scratch.join("other.mp4");
+        std::fs::copy(&film, &other).expect("copies");
+        let other = other.to_string_lossy().into_owned();
+        assert!(make_proxy(&other, &project, &AtomicBool::new(true)).is_err());
+        assert_eq!(existing_proxy(&other, &project), None);
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

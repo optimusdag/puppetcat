@@ -12,6 +12,13 @@
 #   INSTALL=1 scripts/package-linux.sh   ...and install for this user
 #   PROFILE=app scripts/package-linux.sh build what CI ships (fat LTO)
 #
+# Progress goes to stdout as numbered steps stamped with the time since the
+# start ("[03:12] [2/5] Building the window"), so a log tailed from elsewhere
+# says where the build is. Cargo's crate lines are condensed to one every
+# 25 crates, and a line every 30 s keeps saying the build is alive through
+# the minutes of linking and LTO that cargo itself spends silent. Warnings
+# and errors pass through whole.
+#
 # FFmpeg is BtbN's 8.1 shared build, not the distribution's, the same one CI
 # uses: the libraries travel with the binary, so it keeps running when the
 # system's FFmpeg moves on (and on distributions whose FFmpeg is older than
@@ -36,6 +43,63 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 root=$PWD
 
+# The clock and the step count carry across the re-run in the distrobox and
+# the install run after it, so the whole job reads as one sequence.
+t0=${PUPPETCAT_T0:-$(date +%s)}
+export PUPPETCAT_T0=$t0
+steps=$([ "${INSTALL:-0}" = 1 ] && echo 5 || echo 4)
+steps=${PUPPETCAT_STEPS:-$steps}
+export PUPPETCAT_STEPS=$steps
+
+clock() {
+  local s=$(($(date +%s) - t0))
+  printf '%02d:%02d' $((s / 60)) $((s % 60))
+}
+# step N "what": one numbered line per stage.
+step() {
+  local n=$1
+  shift
+  echo "[$(clock)] [$n/$steps] $*"
+}
+note() { echo "[$(clock)]       $*"; }
+
+# cargo, with its output condensed for a log: every warning, error and
+# summary line verbatim, the "Compiling" lines counted, and a heartbeat
+# when cargo has said nothing for 30 s.
+cargo_progress() {
+  local count=0 last="" line status
+  set +e
+  (cd engine && cargo "$@" 2>&1) | {
+    while true; do
+      IFS= read -r -t 30 line
+      status=$?
+      if [ $status -gt 128 ]; then
+        note "still working - ${count} crates compiled${last:+, last: $last}"
+        continue
+      fi
+      [ $status -ne 0 ] && [ -z "$line" ] && break
+      case "$line" in
+        *" Compiling "* | *" Checking "*)
+          count=$((count + 1))
+          last=$(sed -E 's/^ *(Compiling|Checking) ([^ ]+).*/\2/' <<<"$line")
+          [ $((count % 25)) = 1 ] && note "compiling ($count) $last"
+          ;;
+        *) echo "$line" ;;
+      esac
+      [ $status -ne 0 ] && break
+    done
+    [ $count -gt 0 ] && note "$count crates compiled"
+  }
+  status=${PIPESTATUS[0]}
+  set -e
+  return "$status"
+}
+
+# Read once and handed on: a version bump committed while a build runs must
+# not make the install step look for a folder that was never built.
+version=${PUPPETCAT_VERSION:-$(sed -n 's/^version = "\(.*\)"/\1/p' engine/Cargo.toml | head -1)}
+export PUPPETCAT_VERSION=$version
+
 # rustup's default home, shared between the host and any distrobox.
 [ -d "$HOME/.cargo/bin" ] && PATH="$HOME/.cargo/bin:$PATH"
 
@@ -54,10 +118,13 @@ if [ "${SKIP_BUILD:-0}" != 1 ] \
     # Passed explicitly: what distrobox forwards from the host environment
     # is its own choice.
     distrobox enter "$box" -- env INSTALL=0 PROFILE="${PROFILE:-local}" \
+      PUPPETCAT_T0="$t0" PUPPETCAT_STEPS="$steps" PUPPETCAT_VERSION="$version" \
       "$root/scripts/package-linux.sh"
     if [ "${INSTALL:-0}" = 1 ]; then
-      exec env SKIP_BUILD=1 INSTALL=1 "$root/scripts/package-linux.sh"
+      exec env SKIP_BUILD=1 INSTALL=1 PUPPETCAT_VERSION="$version" \
+        "$root/scripts/package-linux.sh"
     fi
+    echo "[$(clock)] Done: PuppetCat $version"
     exit 0
   fi
   echo "package-linux.sh: cargo, cc and cmake are needed (and no $box distrobox was found)" >&2
@@ -74,12 +141,12 @@ case "$arch" in
     ;;
 esac
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' engine/Cargo.toml | head -1)
 name="PuppetCat-${version}-linux-${arch}"
 stage="$root/$name"
 
 if [ "${SKIP_BUILD:-0}" != 1 ]; then
-  echo "Packaging PuppetCat $version for Linux ($arch)"
+  echo "[$(clock)] Packaging PuppetCat $version for Linux ($arch)"
+  step 1 "Checking FFmpeg and sherpa-onnx in vendor/"
 
   vendor="$root/vendor"
   mkdir -p "$vendor"
@@ -87,7 +154,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
   ffmpeg_version=8.1
   ffmpeg_dir="$vendor/ffmpeg-$ffmpeg_version-$ffmpeg_arch"
   if [ ! -d "$ffmpeg_dir/lib" ]; then
-    echo "Fetching FFmpeg $ffmpeg_version (BtbN, shared)..."
+    note "fetching FFmpeg $ffmpeg_version (BtbN, shared)..."
     url="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-n$ffmpeg_version-latest-$ffmpeg_arch-gpl-shared-$ffmpeg_version.tar.xz"
     tmp=$(mktemp -d)
     curl -fsSL --retry 5 --retry-all-errors -o "$tmp/ffmpeg.tar.xz" "$url"
@@ -100,7 +167,7 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
   sherpa_version=$(grep -A1 'name = "sherpa-onnx-sys"' engine/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')
   sherpa_stem="sherpa-onnx-v$sherpa_version-$sherpa_arch-static-lib"
   if [ ! -d "$vendor/$sherpa_stem/lib" ]; then
-    echo "Fetching sherpa-onnx $sherpa_version (static)..."
+    note "fetching sherpa-onnx $sherpa_version (static)..."
     tmp=$(mktemp -d)
     curl -fsSL --retry 5 --retry-all-errors -o "$tmp/sherpa.tar.bz2" \
       "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpa_version/$sherpa_stem.tar.bz2"
@@ -121,11 +188,13 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
   # `local` (thin LTO, 16 codegen units) by default; PROFILE=app is what CI
   # ships.
   profile=${PROFILE:-local}
-  echo "Building the window (profile: $profile)..."
-  (cd engine && cargo build --profile "$profile" -p puppetcat)
+  step 2 "Building the window (profile: $profile; linking takes minutes)"
+  cargo_progress build --profile "$profile" -p puppetcat
   # Release, not app: app aborts on panic and the server relies on unwinding.
-  echo "Building the MCP server (profile: release)..."
-  (cd engine && cargo build --release -p puppetcat-agent --bin puppetcat-agent-mcp)
+  step 3 "Building the MCP server (profile: release)"
+  cargo_progress build --release -p puppetcat-agent --bin puppetcat-agent-mcp
+
+  step 4 "Staging $name/ and checking its libraries"
 
   rm -rf "$stage"
   mkdir -p "$stage/lib"
@@ -155,13 +224,19 @@ DESKTOP
   done
 
   tar -czf "$name.tar.gz" "$name"
-  echo "Built $name/ and $name.tar.gz"
+  note "built $name/ and $name.tar.gz"
 fi
 
 if [ "${INSTALL:-0}" = 1 ]; then
+  step 5 "Installing for $USER"
   # Per user, nothing outside $HOME: works on read-only system images.
   data=${XDG_DATA_HOME:-$HOME/.local/share}
   dest="$data/puppetcat"
+  # Checked before the old install goes: a missing build must leave it be.
+  if [ ! -x "$stage/puppetcat" ]; then
+    echo "No build at $stage to install; the current install is untouched." >&2
+    exit 1
+  fi
   rm -rf "$dest"
   cp -a "$stage" "$dest"
   mkdir -p "$HOME/.local/bin" "$data/applications" "$data/icons/hicolor/256x256/apps"
@@ -171,6 +246,11 @@ if [ "${INSTALL:-0}" = 1 ]; then
   sed "s|^Exec=.*|Exec=$dest/puppetcat|" "$dest/puppetcat.desktop" \
     > "$data/applications/puppetcat.desktop"
   command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" || true
-  echo "Installed to $dest"
-  echo "MCP server: $dest/puppetcat-agent-mcp"
+  note "installed to $dest"
+  note "MCP server: $dest/puppetcat-agent-mcp"
+fi
+
+# The outermost run only: the box's run is a part of it.
+if [ -z "${CONTAINER_ID:-}" ] && { [ "${INSTALL:-0}" = 1 ] || [ "${SKIP_BUILD:-0}" != 1 ]; }; then
+  echo "[$(clock)] Done: PuppetCat $version$([ "${INSTALL:-0}" = 1 ] && echo ", installed")"
 fi

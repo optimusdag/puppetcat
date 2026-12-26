@@ -122,6 +122,9 @@ export struct ClipData {
     /// The frames a picture clip tiles along its body; `frames` is 0 when
     /// there are none yet.
     strip: StripData,
+    /// Its retimed fast-preview proxy, for a sped-up, ramped or reversed
+    /// clip: -1 for no bar, 0 waiting. See MediaItemData.proxy.
+    proxy: float,
 }
 
 

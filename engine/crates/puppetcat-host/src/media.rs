@@ -331,11 +331,13 @@ fn proxy_size(width: u32, height: u32) -> (u32, u32) {
 /// Makes `path`'s proxy in `project` and returns where it is, or the one
 /// already there. Written beside the final name and moved into place
 /// whole, so a cancelled or crashed run never leaves a half file to be
-/// served. Stops early, with an error, when `cancel` is raised.
+/// served. Stops early, with an error, when `cancel` is raised. `progress`
+/// is kept at how far along it is, in thousandths, for a bar to read.
 pub fn make_proxy(
     path: &str,
     project: &str,
     cancel: &std::sync::atomic::AtomicBool,
+    progress: &std::sync::atomic::AtomicU32,
 ) -> Result<String, String> {
     use puppetcat_core::time::FrameRate;
     use puppetcat_media::{EncodeOptions, Encoder, FrameSink};
@@ -364,6 +366,9 @@ pub fn make_proxy(
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let partial = file.with_extension("partial.mp4");
+    let fps = if video.frame_rate > PROXY_MAX_FPS + 0.5 { PROXY_MAX_FPS } else { video.frame_rate };
+    let total = (summary.duration.unwrap_or(0.0) * fps.max(1.0)).max(1.0);
+    progress.store(0, Ordering::Relaxed);
     let result = (|| -> Result<(), String> {
         let options = DecodeOptions::default()
             .scaled_to(width, height)
@@ -385,11 +390,221 @@ pub fn make_proxy(
             },
         )
         .map_err(describe)?;
+        let mut written = 0.0_f64;
         while let Some(frame) = decoder.next_frame().map_err(describe)? {
             if cancel.load(Ordering::Relaxed) {
                 return Err("cancelled".to_owned());
             }
             encoder.write_frame(&frame).map_err(describe)?;
+            written += 1.0;
+            progress.store(((written / total).min(1.0) * 1000.0) as u32, Ordering::Relaxed);
+        }
+        encoder.finish().map_err(describe)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            std::fs::rename(&partial, &file).map_err(|error| error.to_string())?;
+            Ok(file.to_string_lossy().into_owned())
+        }
+        Err(error) => {
+            let _ = std::fs::remove_file(&partial);
+            Err(error)
+        }
+    }
+}
+
+/// The rate a retimed proxy is made at: the monitor's own pace, whatever
+/// the clip's speed.
+const RETIMED_FPS: i64 = 30;
+
+/// One clip's timing, for a retimed proxy: everything that decides which
+/// source instant each instant of the clip shows. The same numbers the
+/// flattened timeline carries, so the editor and the preview can each
+/// build one from what they hold and land on the same file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Retime {
+    /// The clip's media file: what the key is made from.
+    pub path: String,
+    /// The file actually read - the media's own proxy where it has one,
+    /// which is what makes this cheap - or `path` itself.
+    pub read_from: String,
+    /// The media's displayed width, which the proxy keeps the shape of.
+    pub width: u32,
+    /// The media's displayed height; see `width`.
+    pub height: u32,
+    /// Seconds into the source where the clip begins.
+    pub source_start: f64,
+    /// Seconds of timeline the clip covers.
+    pub duration: f64,
+    /// The clip's constant rate, 1 being normal.
+    pub speed: f64,
+    /// The clip's ramp as `(at, speed)` points; empty for `speed`.
+    pub speed_curve: Vec<(f64, f64)>,
+    /// Played backwards.
+    pub reverse: bool,
+}
+
+impl Retime {
+    /// Whether a clip with this timing is worth a retimed proxy: it runs
+    /// faster than half again, ramps, or plays backwards, and reading it as
+    /// it plays means decoding more than heavy footage would at 1x.
+    pub fn wanted(&self, frame_rate: f64) -> bool {
+        let peak = self
+            .speed_curve
+            .iter()
+            .map(|&(_, speed)| speed)
+            .fold(self.speed, f64::max);
+        let retimed = self.speed > 1.5 || !self.speed_curve.is_empty() || self.reverse;
+        retimed
+            && self.duration > 0.0
+            && heavy(self.width, self.height, frame_rate * peak.max(1.0))
+    }
+
+    /// The cache name: the file's identity, as for its proxy, and every
+    /// number that moves a frame. Any change to them is a different file,
+    /// so a stale one is never served for a clip that was retimed since.
+    pub fn key(&self) -> String {
+        let mut bytes = proxy_key(&self.path).into_bytes();
+        for value in [self.source_start, self.duration, self.speed] {
+            bytes.extend(value.to_bits().to_le_bytes());
+        }
+        for &(at, speed) in &self.speed_curve {
+            bytes.extend(at.to_bits().to_le_bytes());
+            bytes.extend(speed.to_bits().to_le_bytes());
+        }
+        bytes.push(u8::from(self.reverse));
+        format!("{:016x}-r{PROXY_SHORT_SIDE}.mp4", fnv1a(&bytes))
+    }
+
+    /// The timing alone, as a string, with no trip to the disk: what the
+    /// preview matches a flattened clip against on every frame. See
+    /// [`timing_id`].
+    pub fn timing(&self) -> String {
+        timing_id(
+            &self.path,
+            self.source_start,
+            self.duration,
+            self.speed,
+            &self.speed_curve,
+            self.reverse,
+        )
+    }
+
+    /// How long the proxy runs, in seconds: whole frames covering the clip.
+    pub fn proxy_duration(&self) -> f64 {
+        (self.duration * RETIMED_FPS as f64).ceil() / RETIMED_FPS as f64
+    }
+}
+
+/// A clip's media and timing as one exact string: the numbers' bits, so
+/// two clips match only when every frame they show is the same.
+pub fn timing_id(
+    path: &str,
+    source_start: f64,
+    duration: f64,
+    speed: f64,
+    speed_curve: &[(f64, f64)],
+    reverse: bool,
+) -> String {
+    use std::fmt::Write;
+    let mut id = format!(
+        "{path}\0{:x}:{:x}:{:x}:{}",
+        source_start.to_bits(),
+        duration.to_bits(),
+        speed.to_bits(),
+        u8::from(reverse)
+    );
+    for &(at, speed) in speed_curve {
+        let _ = write!(id, ":{:x}/{:x}", at.to_bits(), speed.to_bits());
+    }
+    id
+}
+
+/// This timing's finished proxy in `project`, if one has been made.
+pub fn existing_retimed(retime: &Retime, project: &str) -> Option<String> {
+    let file = artwork_file(project, &retime.key()).ok()?;
+    file.is_file().then(|| file.to_string_lossy().into_owned())
+}
+
+/// Makes a retimed proxy: the clip's picture as it plays, speed, ramp and
+/// direction already applied, at [`RETIMED_FPS`]. Frame `k` is the source
+/// at the instant the clip shows at `k / RETIMED_FPS` into it, worked out by
+/// the engine's own [`puppetcat_core::Clip::source_time_at`], so the proxy
+/// read at 1x from 0 shows what the clip would - at the cost of one small
+/// sequential decode instead of several of the source's frames per frame.
+/// Written and cancelled like [`make_proxy`].
+pub fn make_retimed(
+    retime: &Retime,
+    project: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    progress: &std::sync::atomic::AtomicU32,
+) -> Result<String, String> {
+    use puppetcat_core::time::{FrameRate, Rational};
+    use puppetcat_core::timeline::{Clip, MediaRef};
+    use puppetcat_media::{EncodeOptions, Encoder, FrameSink, ReaderPool};
+    use std::sync::atomic::Ordering;
+
+    if let Some(done) = existing_retimed(retime, project) {
+        return Ok(done);
+    }
+    let file = artwork_file(project, &retime.key())?;
+    let (width, height) = proxy_size(retime.width, retime.height);
+    let frames = (retime.duration * RETIMED_FPS as f64).ceil().max(1.0) as i64;
+    let duration = Rational::new(frames, RETIMED_FPS);
+
+    // The engine's clip, set up the way the preview sets up the original.
+    let mut clip = Clip::new(MediaRef::new(&retime.path), Rational::ZERO, duration);
+    clip.source_start = Rational::approximate(retime.source_start).unwrap_or(Rational::ZERO);
+    clip.speed = Rational::approximate(puppetcat_media::audio::clamp_speed(retime.speed))
+        .unwrap_or(Rational::ONE);
+    clip.retime = puppetcat_core::SpeedCurve::new(&retime.speed_curve);
+    clip.reverse = retime.reverse;
+
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let partial = file.with_extension("partial.mp4");
+    progress.store(0, Ordering::Relaxed);
+    let result = (|| -> Result<(), String> {
+        let pool = ReaderPool::new(64 * 1024 * 1024, 2);
+        let mut encoder = Encoder::create(
+            &partial,
+            width,
+            height,
+            FrameRate::THIRTY,
+            &EncodeOptions {
+                preset: "veryfast".to_owned(),
+                crf: 26,
+                keyframe_interval: Some(15),
+                ..EncodeOptions::default()
+            },
+        )
+        .map_err(describe)?;
+        let source = Path::new(&retime.read_from);
+        let mut last = None;
+        for frame in 0..frames {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("cancelled".to_owned());
+            }
+            let at = Rational::new(frame, RETIMED_FPS);
+            let picture = match clip.source_time_at(at) {
+                Some(time) => match pool.frame_at(source, time, width, height, false, None, None) {
+                    Ok(picture) => Some(picture),
+                    // Past the file's last frame: hold the one before.
+                    Err(_) => last.clone(),
+                },
+                None => last.clone(),
+            };
+            let Some(picture) = picture else {
+                return Err(format!("{} has no picture at the clip's start", retime.read_from));
+            };
+            encoder.write_frame(&picture).map_err(describe)?;
+            last = Some(picture);
+            progress.store(
+                ((frame + 1) as f64 / frames as f64 * 1000.0) as u32,
+                Ordering::Relaxed,
+            );
         }
         encoder.finish().map_err(describe)?;
         Ok(())
@@ -710,7 +925,7 @@ mod tests {
     fn a_proxy_shows_the_same_picture_at_the_same_instant() {
         use puppetcat_core::time::FrameRate;
         use puppetcat_media::{EncodeOptions, Encoder, FrameSink, ReaderPool};
-        use std::sync::atomic::AtomicBool;
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
         let scratch =
             std::env::temp_dir().join(format!("puppetcat-proxy-test-{}", std::process::id()));
@@ -737,7 +952,9 @@ mod tests {
         assert!(needs_proxy(&summary), "1280x960 at 60 fps wants a proxy");
         assert_eq!(existing_proxy(&film, &project), None);
 
-        let made = make_proxy(&film, &project, &AtomicBool::new(false)).expect("a proxy");
+        let progress = AtomicU32::new(0);
+        let made = make_proxy(&film, &project, &AtomicBool::new(false), &progress).expect("a proxy");
+        assert!(progress.load(Ordering::Relaxed) >= 990, "the bar ends full");
         assert_eq!(existing_proxy(&film, &project).as_deref(), Some(made.as_str()));
         let small = probe(&made).expect("probes the proxy");
         let video = small.video.as_ref().expect("a picture");
@@ -761,12 +978,55 @@ mod tests {
             );
         }
 
+        // A retimed proxy, read from the proxy, shows at 1x what the clip
+        // shows at 3x: frame k is the source at 0.2 + 3k/30 seconds.
+        let retime = Retime {
+            path: film.clone(),
+            read_from: made.clone(),
+            width: 1280,
+            height: 960,
+            source_start: 0.2,
+            duration: 0.5,
+            speed: 3.0,
+            speed_curve: Vec::new(),
+            reverse: false,
+        };
+        assert!(retime.wanted(60.0), "3x of 1280x960 at 60 fps is heavy");
+        let quicker = make_retimed(&retime, &project, &AtomicBool::new(false), &progress)
+            .expect("a retimed proxy");
+        assert_eq!(existing_retimed(&retime, &project).as_deref(), Some(quicker.as_str()));
+        let fast = probe(&quicker).expect("probes it");
+        let video = fast.video.as_ref().expect("a picture");
+        assert!((video.frame_rate - 30.0).abs() < 0.01, "retimed at {} fps", video.frame_rate);
+        assert!((fast.duration.unwrap_or(0.0) - 0.5).abs() < 0.05, "{fast:?}");
+        for frame in 0..15 {
+            let red = |path: &str, at: Rational| {
+                pool.frame_at(Path::new(path), at, 64, 48, false, None, None)
+                    .expect("a frame")
+                    .pixel(32, 24)
+                    .expect("in range")[0]
+            };
+            // Exact instants: a float's 1/30 lands a hair before the frame.
+            let shown = red(&quicker, Rational::new(i64::from(frame), 30));
+            let wanted = red(&film, Rational::new(6 + 3 * i64::from(frame), 30));
+            assert!(
+                shown.abs_diff(wanted) <= 10,
+                "frame {frame}: the retimed proxy shows red {shown}, the clip {wanted}"
+            );
+        }
+        // Retimed again, it is a different file.
+        let slower = Retime { speed: 2.0, ..retime.clone() };
+        assert_ne!(slower.key(), retime.key());
+        assert_eq!(existing_retimed(&slower, &project), None);
+
         // A cancelled run leaves nothing behind to be served.
         let other = scratch.join("other.mp4");
         std::fs::copy(&film, &other).expect("copies");
         let other = other.to_string_lossy().into_owned();
-        assert!(make_proxy(&other, &project, &AtomicBool::new(true)).is_err());
+        assert!(make_proxy(&other, &project, &AtomicBool::new(true), &progress).is_err());
         assert_eq!(existing_proxy(&other, &project), None);
+        assert!(make_retimed(&slower, &project, &AtomicBool::new(true), &progress).is_err());
+        assert_eq!(existing_retimed(&slower, &project), None);
         let _ = std::fs::remove_dir_all(&scratch);
     }
 

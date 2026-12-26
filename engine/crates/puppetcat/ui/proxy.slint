@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// SPDX-FileCopyrightText: 2026 PuppetCat contributors
+
+/// The fast-preview proxy being made now, and how far along it is.
+///
+/// Apart from the bin and lane rows so a bar can fill five times a second
+/// without either model being rebuilt: a row only says whether it is waiting
+/// at all (its `proxy`), and the one being made reads its fill from here.
+/// Its own file because both panes need it and the Editor global imports them.
+export global ProxyBar {
+    /// The bin row whose media proxy is being made, or -1.
+    in-out property <int> media: -1;
+    /// The clip whose retimed proxy is being made, or empty.
+    in-out property <string> clip;
+    /// 0 to 1.
+    in-out property <float> progress;
+}
+
+/// A thin progress bar for the foot of a card or a clip: the track always,
+/// the fill as far as `value` says.
+export component ProxyMeter inherits Rectangle {
+    in property <float> value;
+    in property <color> fill: #4c9aff;
+    in property <color> track: #00000080;
+
+    height: 3px;
+    background: root.track;
+
+    Rectangle {
+        x: 0;
+        width: parent.width * Math.clamp(root.value, 0, 1);
+        height: parent.height;
+        background: root.fill;
+    }
+}

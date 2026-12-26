@@ -18,6 +18,7 @@ import "fonts/Synonym-SemiBold.ttf";
 
 import { Theme } from "theme/theme.slint";
 import { System } from "theme/system.slint";
+import { ProxyBar } from "proxy.slint";
 import { Bezier, Curves, Fmt, Payload } from "util.slint";
 import { EffectData } from "demo/effects-panel.slint";
 import { Glyph } from "icons.slint";
@@ -53,7 +54,7 @@ import {
 
 // Re-exported so main.rs can reach the globals and the struct.
 export {
-    Curves, Fmt, Payload, Theme, System, Bezier, Editor,
+    Curves, Fmt, Payload, Theme, System, ProxyBar, Bezier, Editor,
     AppliedEntryData, AppliedParamData, CatalogueEntryData, ParamFormat,
     DockDivider, DockSide, PaneKind, SeatBox,
     EffectData, MediaFilter, MediaItemData, MediaKind,

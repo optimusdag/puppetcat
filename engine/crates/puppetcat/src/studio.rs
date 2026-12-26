@@ -588,6 +588,49 @@ enum BlockedBy {
 }
 
 /// The window's state. See the module docs for what is whose.
+/// One piece of fast-preview work; see `Studio::request_proxies`.
+#[derive(Clone)]
+enum ProxyJob {
+    /// The media file at this path, at 1x.
+    Media(String),
+    /// One clip's picture as it plays.
+    Retime {
+        /// The clip it is for: the bar on its lane.
+        clip: String,
+        retime: media::Retime,
+    },
+}
+
+impl ProxyJob {
+    /// The same work: one file, or one timing (whichever clip asked).
+    fn same(&self, other: &ProxyJob) -> bool {
+        match (self, other) {
+            (ProxyJob::Media(a), ProxyJob::Media(b)) => a == b,
+            (ProxyJob::Retime { retime: a, .. }, ProxyJob::Retime { retime: b, .. }) => {
+                a.timing() == b.timing()
+            }
+            _ => false,
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            ProxyJob::Media(path) => path.clone(),
+            ProxyJob::Retime { clip, retime } => format!("clip {clip} ({})", retime.path),
+        }
+    }
+}
+
+/// The job being made.
+struct ProxyRun {
+    job: ProxyJob,
+    cancel: Arc<AtomicBool>,
+    /// Thousandths done, kept by the worker.
+    progress: Arc<std::sync::atomic::AtomicU32>,
+    /// The bin row it belongs to, or -1 for a clip's.
+    media_row: i32,
+}
+
 pub struct Studio {
     pub host: Host,
     pub prefs: Preferences,
@@ -635,11 +678,19 @@ pub struct Studio {
     /// reads these in place of heavy footage; export never sees them. See
     /// puppetcat-host's `media::make_proxy`.
     proxies: HashMap<String, String>,
-    /// Paths waiting for a proxy, made one at a time so the work never
-    /// takes every core from playback at once.
-    proxy_queue: VecDeque<String>,
-    /// The path being made now, and the flag that stops it.
-    proxy_running: Option<(String, Arc<AtomicBool>)>,
+    /// Retimed proxies: a clip's timing (see `media::timing_id`) to its
+    /// picture as it plays, speed and direction applied. What a sped-up
+    /// clip previews from, so playback reads one small frame per frame
+    /// instead of several of the source's.
+    retimed: HashMap<String, String>,
+    /// Work waiting, made one job at a time so it never takes every core
+    /// from playback at once. Media proxies go first: a retimed one reads
+    /// from its media's proxy.
+    proxy_queue: VecDeque<ProxyJob>,
+    /// The job being made now, with its stop flag and progress.
+    proxy_running: Option<ProxyRun>,
+    /// Keeps the bars filling while a job runs; see `tick_proxy_bars`.
+    proxy_tick: slint::Timer,
     /// Proxies made in the current batch, for the message when it ends.
     proxy_batch: usize,
     /// Envelopes, keyed by the things they are computed from. A move
@@ -1090,6 +1141,8 @@ impl Studio {
             proxy_queue: VecDeque::new(),
             proxy_running: None,
             proxy_batch: 0,
+            retimed: HashMap::new(),
+            proxy_tick: slint::Timer::default(),
             waves: RefCell::new(HashMap::new()),
             lane_view: HashMap::new(),
             selection: Vec::new(),
@@ -1491,10 +1544,29 @@ impl Studio {
         // Heavy footage previews from its proxy: the same picture at the
         // same instants, at a fraction of the decode. The clip keeps the
         // original's shape, so it is framed exactly as the export frames it.
+        // A clip that plays fast, ramped or backwards reads its retimed
+        // proxy instead: its own picture as it plays, so the timing is
+        // already in the file and the clip plays it at 1x from the top.
         for clip in clips.iter_mut().filter(|_| self.fast_preview()) {
-            if clip.kind == puppetcat_export::ClipKind::Video
-                && let Some(proxy) = self.proxies.get(&clip.path)
-            {
+            if clip.kind != puppetcat_export::ClipKind::Video {
+                continue;
+            }
+            let timing = media::timing_id(
+                &clip.path,
+                clip.source_start,
+                clip.duration,
+                clip.speed,
+                &clip.speed_curve,
+                clip.reverse,
+            );
+            if let Some(file) = self.retimed.get(&timing) {
+                clip.path = file.clone();
+                clip.source_start = 0.0;
+                clip.speed = 1.0;
+                clip.speed_curve.clear();
+                clip.reverse = false;
+                clip.media_duration = Some((clip.duration * 30.0).ceil() / 30.0);
+            } else if let Some(proxy) = self.proxies.get(&clip.path) {
                 clip.path = proxy.clone();
             }
         }
@@ -1847,8 +1919,11 @@ impl Studio {
         self.request_preview();
     }
 
-    /// Queues a preview proxy for every heavy video that has none, takes
-    /// the ones already in the project's cache, and starts the queue.
+    /// Brings the proxy queue in line with the project: a media proxy for
+    /// every heavy video, a retimed proxy for every clip that plays its
+    /// footage fast, ramped or backwards. Takes what the project's cache
+    /// already has, drops waiting work nothing wants any more - a clip
+    /// retimed again, or deleted - and starts the queue.
     fn request_proxies(&mut self) {
         if !self.fast_preview() {
             return;
@@ -1857,6 +1932,8 @@ impl Studio {
             return;
         };
         let project = session.path().to_owned();
+
+        // Media proxies.
         let heavy: Vec<String> = self
             .project()
             .media
@@ -1872,23 +1949,102 @@ impl Studio {
             .map(|item| item.path.clone())
             .collect();
         for path in heavy {
-            if self.proxies.contains_key(&path)
-                || self.proxy_queue.contains(&path)
-                || self.proxy_running.as_ref().is_some_and(|(running, _)| running == &path)
-            {
+            let job = ProxyJob::Media(path.clone());
+            if self.proxies.contains_key(&path) || self.proxy_has(&job) {
                 continue;
             }
             match media::existing_proxy(&path, &project) {
                 Some(proxy) => {
                     self.proxies.insert(path, proxy);
                 }
-                None => self.proxy_queue.push_back(path),
+                None => {
+                    // Ahead of any retimed work, behind other media: the
+                    // newest import is made once the ones before it are.
+                    let at = self
+                        .proxy_queue
+                        .iter()
+                        .position(|job| matches!(job, ProxyJob::Retime { .. }))
+                        .unwrap_or(self.proxy_queue.len());
+                    self.proxy_queue.insert(at, job);
+                }
+            }
+        }
+
+        // Retimed proxies, one per clip that wants one.
+        let mut wanted: Vec<(String, media::Retime)> = Vec::new();
+        for clip in &self.timeline().clips {
+            if clip.kind != model::ClipKind::Video {
+                continue;
+            }
+            let Some(item) = self.project().media.iter().find(|item| item.id == clip.media_id)
+            else {
+                continue;
+            };
+            let (Some(width), Some(height)) = (item.width, item.height) else {
+                continue;
+            };
+            if item.path.is_empty() || item.placeholder {
+                continue;
+            }
+            let retime = media::Retime {
+                path: item.path.clone(),
+                read_from: item.path.clone(),
+                width,
+                height,
+                source_start: clip.source_start,
+                duration: clip.duration,
+                speed: clip.speed,
+                speed_curve: clip
+                    .speed_curve
+                    .as_deref()
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|point| (point.at, point.speed))
+                    .collect(),
+                reverse: clip.reverse,
+            };
+            if retime.wanted(item.frame_rate.unwrap_or(30.0)) {
+                wanted.push((clip.id.clone(), retime));
+            }
+        }
+        let timings: HashSet<String> = wanted.iter().map(|(_, retime)| retime.timing()).collect();
+        self.proxy_queue.retain(|job| match job {
+            ProxyJob::Media(_) => true,
+            ProxyJob::Retime { retime, .. } => timings.contains(&retime.timing()),
+        });
+        let stale = self.proxy_running.as_ref().is_some_and(|run| match &run.job {
+            ProxyJob::Retime { retime, .. } => !timings.contains(&retime.timing()),
+            ProxyJob::Media(_) => false,
+        });
+        if stale && let Some(run) = self.proxy_running.take() {
+            run.cancel.store(true, Ordering::Relaxed);
+        }
+        for (clip, retime) in wanted {
+            let timing = retime.timing();
+            let job = ProxyJob::Retime { clip, retime };
+            if self.retimed.contains_key(&timing) || self.proxy_has(&job) {
+                continue;
+            }
+            let ProxyJob::Retime { retime, .. } = &job else {
+                unreachable!()
+            };
+            match media::existing_retimed(retime, &project) {
+                Some(file) => {
+                    self.retimed.insert(timing, file);
+                }
+                None => self.proxy_queue.push_back(job),
             }
         }
         self.pump_proxies();
     }
 
-    /// Starts the next proxy when none is being made.
+    /// Whether `job` is waiting or being made.
+    fn proxy_has(&self, job: &ProxyJob) -> bool {
+        self.proxy_queue.iter().any(|queued| queued.same(job))
+            || self.proxy_running.as_ref().is_some_and(|run| run.job.same(job))
+    }
+
+    /// Starts the next job when none is being made.
     fn pump_proxies(&mut self) {
         if self.proxy_running.is_some() {
             return;
@@ -1897,53 +2053,139 @@ impl Studio {
             return;
         };
         let project = session.path().to_owned();
-        let Some(path) = self.proxy_queue.pop_front() else {
+        let Some(mut job) = self.proxy_queue.pop_front() else {
             if self.proxy_batch > 0 {
                 self.notify("Fast preview ready", false);
                 self.proxy_batch = 0;
             }
             return;
         };
-        if self.proxy_batch == 0 {
-            let waiting = self.proxy_queue.len() + 1;
-            self.notify(
-                &format!(
-                    "Making a fast preview of {waiting} clip{}",
-                    if waiting == 1 { "" } else { "s" }
-                ),
-                false,
-            );
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.proxy_running = Some((path.clone(), Arc::clone(&cancel)));
-        let mine = Arc::clone(&cancel);
+        // A retimed proxy reads its media's proxy when there is one: a
+        // tenth of the decode. Media proxies are queued first, so by now it
+        // exists unless it could not be made, and then the original serves.
+        let media_row = match &mut job {
+            ProxyJob::Media(path) => self.media_row_of(path),
+            ProxyJob::Retime { retime, .. } => {
+                if let Some(proxy) = self.proxies.get(&retime.path) {
+                    retime.read_from = proxy.clone();
+                }
+                -1
+            }
+        };
+        let run = ProxyRun {
+            job: job.clone(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            progress: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            media_row,
+        };
+        let (cancel, progress) = (Arc::clone(&run.cancel), Arc::clone(&run.progress));
+        let mine = Arc::clone(&run.cancel);
+        self.proxy_running = Some(run);
+        self.start_proxy_bars();
         spawn(
             move || {
-                let made = media::make_proxy(&path, &project, &cancel);
-                (path, made)
+                let made = match &job {
+                    ProxyJob::Media(path) => media::make_proxy(path, &project, &cancel, &progress),
+                    ProxyJob::Retime { retime, .. } => {
+                        media::make_retimed(retime, &project, &cancel, &progress)
+                    }
+                };
+                (job, made)
             },
-            move |studio, _, _, (path, made): (String, Result<String, String>)| {
-                // Stopped while it ran - a project closed or swapped, or
-                // fast preview turned off: whatever finished is in the
-                // cache for next time, and the slot already belongs to
-                // whatever came after.
+            move |studio, _, _, (job, made): (ProxyJob, Result<String, String>)| {
+                // Stopped while it ran - a project closed or swapped, fast
+                // preview turned off, the clip retimed again: whatever
+                // finished is in the cache for next time, and the slot
+                // already belongs to whatever came after.
                 let current = studio
                     .proxy_running
                     .as_ref()
-                    .is_some_and(|(_, flag)| Arc::ptr_eq(flag, &mine));
+                    .is_some_and(|run| Arc::ptr_eq(&run.cancel, &mine));
                 if !current || mine.load(Ordering::Relaxed) {
                     return;
                 }
                 studio.proxy_running = None;
-                match made {
-                    Ok(proxy) => {
+                match (job, made) {
+                    (ProxyJob::Media(path), Ok(proxy)) => {
                         studio.proxies.insert(path, proxy);
                         studio.proxy_batch += 1;
                         studio.request_preview();
                     }
-                    Err(error) => eprintln!("puppetcat: proxy for {path}: {error}"),
+                    (ProxyJob::Retime { retime, .. }, Ok(file)) => {
+                        studio.retimed.insert(retime.timing(), file);
+                        studio.proxy_batch += 1;
+                        studio.request_preview();
+                    }
+                    (job, Err(error)) => {
+                        eprintln!("puppetcat: proxy for {}: {error}", job.describe());
+                    }
                 }
                 studio.pump_proxies();
+            },
+        );
+    }
+
+    /// The bin's row id for the media at `path`, or -1.
+    fn media_row_of(&self, path: &str) -> i32 {
+        self.project()
+            .media
+            .iter()
+            .find(|item| item.path == path)
+            .and_then(|item| self.media_rows.get(&item.id))
+            .copied()
+            .unwrap_or(-1)
+    }
+
+    /// How a bar for this media item or clip reads: -1 for no bar, 0 for
+    /// waiting its turn. The one being made fills from `Editor.proxy-progress`
+    /// instead, so its progress never has to republish the bin or the lanes.
+    fn proxy_state_of_media(&self, path: &str) -> f32 {
+        if self.proxy_has(&ProxyJob::Media(path.to_owned())) { 0.0 } else { -1.0 }
+    }
+
+    fn proxy_state_of_clip(&self, id: &str) -> f32 {
+        let mine = |job: &ProxyJob| matches!(job, ProxyJob::Retime { clip, .. } if clip == id);
+        if self.proxy_queue.iter().any(mine)
+            || self.proxy_running.as_ref().is_some_and(|run| mine(&run.job))
+        {
+            0.0
+        } else {
+            -1.0
+        }
+    }
+
+    /// Starts the timer that copies the running job's progress to the bars,
+    /// five times a second, and clears them when nothing runs.
+    fn start_proxy_bars(&self) {
+        if self.proxy_tick.running() {
+            return;
+        }
+        self.proxy_tick.start(
+            slint::TimerMode::Repeated,
+            std::time::Duration::from_millis(200),
+            || {
+                crate::host::Shell::with(|shell, app| {
+                    let studio = shell.studio.borrow();
+                    let bar = app.global::<ProxyBar>();
+                    match studio.proxy_running.as_ref() {
+                        Some(run) => {
+                            bar.set_media(run.media_row);
+                            bar.set_clip(match &run.job {
+                                ProxyJob::Retime { clip, .. } => clip.as_str().into(),
+                                ProxyJob::Media(_) => SharedString::new(),
+                            });
+                            bar.set_progress(
+                                run.progress.load(Ordering::Relaxed) as f32 / 1000.0,
+                            );
+                        }
+                        None => {
+                            bar.set_media(-1);
+                            bar.set_clip(SharedString::new());
+                            bar.set_progress(0.0);
+                            studio.proxy_tick.stop();
+                        }
+                    }
+                });
             },
         );
     }
@@ -1951,11 +2193,12 @@ impl Studio {
     /// Drops every proxy and stops the one being made: the next project
     /// has its own.
     fn forget_proxies(&mut self) {
-        if let Some((_, cancel)) = self.proxy_running.take() {
-            cancel.store(true, Ordering::Relaxed);
+        if let Some(run) = self.proxy_running.take() {
+            run.cancel.store(true, Ordering::Relaxed);
         }
         self.proxy_queue.clear();
         self.proxies.clear();
+        self.retimed.clear();
         self.proxy_batch = 0;
     }
 
@@ -4652,6 +4895,7 @@ impl Studio {
                         SharedString::new()
                     },
                     strip: self.strip_of(clip),
+                    proxy: self.proxy_state_of_clip(&clip.id),
                 })
                 .collect(),
         );
@@ -5015,6 +5259,7 @@ impl Studio {
                     },
                     selected: self.media_selected.contains(&item.id),
                     slot: item.placeholder,
+                    proxy: self.proxy_state_of_media(&item.path),
                 })
                 .collect(),
         );

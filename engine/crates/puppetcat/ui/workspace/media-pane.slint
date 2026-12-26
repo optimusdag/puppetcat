@@ -4,6 +4,7 @@
 import { Theme, Fmt, Glyph, Icon, Payload } from "../primitives/primitives.slint";
 import { Pane, PaneScroll } from "pane.slint";
 import { HairlineSplitter } from "splitter.slint";
+import { ProxyBar, ProxyMeter } from "../proxy.slint";
 import { PaneKind, PaneSwitcher } from "pane-switcher.slint";
 
 // The library pane: a strip of pages across the top, then a narrow category
@@ -37,6 +38,9 @@ export struct MediaItemData {
     selected: bool,
     /// a template slot: a stand-in that someone else's file will replace
     slot: bool,
+    /// Its fast-preview proxy: -1 for no bar (made, or none needed), 0 for
+    /// waiting its turn. The one being made fills from Editor.proxy-progress.
+    proxy: float,
 }
 
 // ── the page strip ───────────────────────────────────────────────────────────
@@ -490,6 +494,17 @@ component MediaCard inherits Rectangle {
                         font-family: Theme.font-technical;
                         font-size: Theme.fs-xs;
                     }
+                }
+
+                // The fast-preview proxy on its way: an empty track while it
+                // waits its turn, filling while it is made, gone once done.
+                if root.item.proxy >= 0: ProxyMeter {
+                    x: 0;
+                    y: parent.height - self.height;
+                    width: parent.width;
+                    value: ProxyBar.media == root.item.id ? ProxyBar.progress : 0;
+                    fill: Theme.accent;
+                    track: Theme.scrim;
                 }
 
                 // Hover-only: a permanent delete button on every card in a

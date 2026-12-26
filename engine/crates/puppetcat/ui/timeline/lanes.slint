@@ -7,6 +7,7 @@ import { Glyph, Icon } from "../icons.slint";
 import { ClipData, ClipKind, DropData, MarkerData, TimelineTool, TrackData } from "model.slint";
 import { ContextMenu, MenuItemData } from "../primitives/context-menu.slint";
 import { Tip } from "../primitives/tooltip.slint";
+import { ProxyBar, ProxyMeter } from "../proxy.slint";
 
 // The lanes: the ruler, the banded track stack, the clips on it, the playhead
 // and the two band gestures.
@@ -392,6 +393,17 @@ component Clip inherits Rectangle {
 
         property <length> origin-x;
         property <length> origin-y;
+    }
+
+    // The sped-up clip's own fast-preview proxy on its way, along its foot:
+    // an empty track while it waits, filling while it is made.
+    if root.item.proxy >= 0: ProxyMeter {
+        x: 0;
+        y: root.height - self.height - (root.item.selected ? 2px : 1px);
+        width: root.width;
+        value: ProxyBar.clip == root.item.id ? ProxyBar.progress : 0;
+        fill: Theme.accent;
+        track: Theme.scrim;
     }
 
     // Only a clip that has been changed has anything to say; the rest keep

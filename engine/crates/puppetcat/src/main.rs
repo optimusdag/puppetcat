@@ -311,6 +311,32 @@ fn main() -> Result<(), slint::PlatformError> {
         ($($handler:tt)*) => { handler!(publish_dock, $($handler)*) };
     }
 
+    // Files dragged in from Finder or a file manager. Slint has no event for
+    // them, so they are read off winit, which reports one per file: they are
+    // gathered until the event loop turns, then imported as one undo step.
+    {
+        use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
+        let import = on_window!(|state, paths: Vec<std::path::PathBuf>| {
+            state.import(paths);
+        });
+        let import = Rc::new(std::cell::RefCell::new(import));
+        let dropped = Rc::new(std::cell::RefCell::new(Vec::new()));
+        app.window().on_winit_window_event(move |_, event| {
+            if let WindowEvent::DroppedFile(path) = event {
+                let first = dropped.borrow().is_empty();
+                dropped.borrow_mut().push(path.clone());
+                if first {
+                    let (import, dropped) = (import.clone(), dropped.clone());
+                    slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                        let paths = dropped.take();
+                        (import.borrow_mut())(paths);
+                    });
+                }
+            }
+            EventResult::Propagate
+        });
+    }
+
     let editor = app.global::<Editor>();
 
     // ── the launch screen ──

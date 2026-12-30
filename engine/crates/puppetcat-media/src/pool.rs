@@ -583,14 +583,30 @@ mod tests {
         let pool = ReaderPool::new(64 * 1024 * 1024, 2);
         for seconds in [0, 3, 0] {
             let frame = pool
-                .frame_at(&path, Rational::from_int(seconds), 270, 360, true, None, None)
+                .frame_at(
+                    &path,
+                    Rational::from_int(seconds),
+                    270,
+                    360,
+                    true,
+                    None,
+                    None,
+                )
                 .expect("a still has a frame at every time");
             assert_eq!((frame.width(), frame.height()), (270, 360));
         }
         // And again once the cache has forgotten it.
         let small = ReaderPool::new(1, 1);
-        assert!(small.frame_at(&path, Rational::ZERO, 270, 360, true, None, None).is_ok());
-        assert!(small.frame_at(&path, Rational::ZERO, 270, 360, true, None, None).is_ok());
+        assert!(
+            small
+                .frame_at(&path, Rational::ZERO, 270, 360, true, None, None)
+                .is_ok()
+        );
+        assert!(
+            small
+                .frame_at(&path, Rational::ZERO, 270, 360, true, None, None)
+                .is_ok()
+        );
         let _ = std::fs::remove_file(&path);
     }
 

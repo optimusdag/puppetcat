@@ -151,9 +151,17 @@ fn map_palette(p: &Palette) -> Option<DesktopTheme> {
     // the way both built-in palettes place it: the lanes a well the clips
     // sit in, banded so a stack stays countable, and the ruler under both.
     let (lane, lane_alt, ruler) = if dark {
-        (well.mix(page, 0.27), well.mix(panel, 0.45), well.mix(page, 0.7))
+        (
+            well.mix(page, 0.27),
+            well.mix(panel, 0.45),
+            well.mix(page, 0.7),
+        )
     } else {
-        (well.mix(panel, 0.42), well.mix(panel, 0.12), well.mix(page, 0.46))
+        (
+            well.mix(panel, 0.42),
+            well.mix(panel, 0.12),
+            well.mix(page, 0.46),
+        )
     };
     let field_hover = field.mix(fg, 0.07);
     let field_active = field.mix(fg, 0.16);
@@ -161,16 +169,28 @@ fn map_palette(p: &Palette) -> Option<DesktopTheme> {
     let fg_muted = p.fg_inactive.unwrap_or_else(|| fg.mix(panel, 0.4));
     let fg_dim = fg_muted.mix(panel, 0.35);
 
-    let accent = p.accent.unwrap_or(if dark { Rgb(203.0, 245.0, 63.0) } else { Rgb(77.0, 124.0, 15.0) });
+    let accent = p.accent.unwrap_or(if dark {
+        Rgb(203.0, 245.0, 63.0)
+    } else {
+        Rgb(77.0, 124.0, 15.0)
+    });
     // The scheme's own ink for selected text when it reads on the accent,
     // else whichever of black and white reads better.
     let on_accent = p
         .on_selection
         .filter(|ink| ink.contrast(accent) >= 3.0)
-        .unwrap_or(if accent.contrast(BLACK) >= accent.contrast(WHITE) { BLACK } else { WHITE });
+        .unwrap_or(if accent.contrast(BLACK) >= accent.contrast(WHITE) {
+            BLACK
+        } else {
+            WHITE
+        });
     let accent_hover = accent.mix(if dark { WHITE } else { BLACK }, 0.15);
 
-    let danger = p.negative.unwrap_or(if dark { Rgb(255.0, 69.0, 58.0) } else { Rgb(215.0, 0.0, 21.0) });
+    let danger = p.negative.unwrap_or(if dark {
+        Rgb(255.0, 69.0, 58.0)
+    } else {
+        Rgb(215.0, 0.0, 21.0)
+    });
 
     Some(DesktopTheme {
         dark,
@@ -250,7 +270,8 @@ fn kde_palette(text: &str) -> Palette {
         fg_inactive: get("Colors:Window", "ForegroundInactive"),
         // Plasma 6 keeps a picked accent in [General]; without one, the
         // scheme's selection colour is its accent.
-        accent: get("General", "AccentColor").or_else(|| get("Colors:Selection", "BackgroundNormal")),
+        accent: get("General", "AccentColor")
+            .or_else(|| get("Colors:Selection", "BackgroundNormal")),
         on_selection: get("Colors:Selection", "ForegroundNormal"),
         negative: get("Colors:Window", "ForegroundNegative"),
     }
@@ -331,24 +352,29 @@ pub fn watch(app: &App) -> slint::Timer {
     let Some(path) = kdeglobals().filter(|_| cfg!(target_os = "linux") && is_kde_session()) else {
         return timer;
     };
-    let modified = |path: &PathBuf| -> Option<SystemTime> { std::fs::metadata(path).ok()?.modified().ok() };
+    let modified =
+        |path: &PathBuf| -> Option<SystemTime> { std::fs::metadata(path).ok()?.modified().ok() };
     let mut last = modified(&path);
     let weak = app.as_weak();
-    timer.start(slint::TimerMode::Repeated, std::time::Duration::from_secs(1), move || {
-        let now = modified(&path);
-        if now == last {
-            return;
-        }
-        last = now;
-        let Some(app) = weak.upgrade() else { return };
-        let theme = read();
-        app.global::<System>().set_available(theme.is_some());
-        if app.global::<System>().get_active() {
-            if let Some(theme) = theme {
+    timer.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_secs(1),
+        move || {
+            let now = modified(&path);
+            if now == last {
+                return;
+            }
+            last = now;
+            let Some(app) = weak.upgrade() else { return };
+            let theme = read();
+            app.global::<System>().set_available(theme.is_some());
+            if app.global::<System>().get_active()
+                && let Some(theme) = theme
+            {
                 apply(&app, Some(&theme));
             }
-        }
-    });
+        },
+    );
     timer
 }
 
@@ -411,7 +437,10 @@ AccentColor=61,174,233,255
         assert_ne!(t.field_active, t.field_hover);
         assert!(lum(t.lane) < lum(t.panel), "lanes are a well in the pane");
         assert_ne!(t.lane, t.lane_alt, "lanes are banded");
-        assert!(lum(t.ruler) < lum(t.lane).min(lum(t.lane_alt)), "ruler under the lanes");
+        assert!(
+            lum(t.ruler) < lum(t.lane).min(lum(t.lane_alt)),
+            "ruler under the lanes"
+        );
     }
 
     #[test]

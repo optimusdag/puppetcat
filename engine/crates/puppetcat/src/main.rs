@@ -54,10 +54,10 @@ use ui::*;
 /// `wgpu` feature has no Skia to pick, so it names FemtoVG too, which keeps
 /// the font weights below right for it.
 fn renderer() -> Option<&'static str> {
-    if let Ok(name) = std::env::var("PUPPETCAT_RENDERER") {
-        if !name.is_empty() {
-            return Some(Box::leak(name.into_boxed_str()));
-        }
+    if let Ok(name) = std::env::var("PUPPETCAT_RENDERER")
+        && !name.is_empty()
+    {
+        return Some(Box::leak(name.into_boxed_str()));
     }
     if cfg!(target_os = "linux") || !cfg!(feature = "skia") {
         Some("femtovg-wgpu")
@@ -152,7 +152,11 @@ fn main() -> Result<(), slint::PlatformError> {
     // fresh install where nobody has picked a theme yet.
     let desktop = desktop_theme::read();
     app.global::<System>().set_available(desktop.is_some());
-    if studio.prefs.system_theme.unwrap_or(studio.prefs.dark.is_none()) {
+    if studio
+        .prefs
+        .system_theme
+        .unwrap_or(studio.prefs.dark.is_none())
+    {
         desktop_theme::apply(&app, desktop.as_ref());
     }
     let _desktop_watch = desktop_theme::watch(&app);

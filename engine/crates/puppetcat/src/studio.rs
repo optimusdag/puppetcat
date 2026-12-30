@@ -20,9 +20,9 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use puppetcat_effects::Catalogue;
 use puppetcat_effects::manifest::Kind as PackageKind;
@@ -1976,7 +1976,11 @@ impl Studio {
             if clip.kind != model::ClipKind::Video {
                 continue;
             }
-            let Some(item) = self.project().media.iter().find(|item| item.id == clip.media_id)
+            let Some(item) = self
+                .project()
+                .media
+                .iter()
+                .find(|item| item.id == clip.media_id)
             else {
                 continue;
             };
@@ -2012,10 +2016,13 @@ impl Studio {
             ProxyJob::Media(_) => true,
             ProxyJob::Retime { retime, .. } => timings.contains(&retime.timing()),
         });
-        let stale = self.proxy_running.as_ref().is_some_and(|run| match &run.job {
-            ProxyJob::Retime { retime, .. } => !timings.contains(&retime.timing()),
-            ProxyJob::Media(_) => false,
-        });
+        let stale = self
+            .proxy_running
+            .as_ref()
+            .is_some_and(|run| match &run.job {
+                ProxyJob::Retime { retime, .. } => !timings.contains(&retime.timing()),
+                ProxyJob::Media(_) => false,
+            });
         if stale && let Some(run) = self.proxy_running.take() {
             run.cancel.store(true, Ordering::Relaxed);
         }
@@ -2041,7 +2048,10 @@ impl Studio {
     /// Whether `job` is waiting or being made.
     fn proxy_has(&self, job: &ProxyJob) -> bool {
         self.proxy_queue.iter().any(|queued| queued.same(job))
-            || self.proxy_running.as_ref().is_some_and(|run| run.job.same(job))
+            || self
+                .proxy_running
+                .as_ref()
+                .is_some_and(|run| run.job.same(job))
     }
 
     /// Starts the next job when none is being made.
@@ -2140,13 +2150,20 @@ impl Studio {
     /// waiting its turn. The one being made fills from `Editor.proxy-progress`
     /// instead, so its progress never has to republish the bin or the lanes.
     fn proxy_state_of_media(&self, path: &str) -> f32 {
-        if self.proxy_has(&ProxyJob::Media(path.to_owned())) { 0.0 } else { -1.0 }
+        if self.proxy_has(&ProxyJob::Media(path.to_owned())) {
+            0.0
+        } else {
+            -1.0
+        }
     }
 
     fn proxy_state_of_clip(&self, id: &str) -> f32 {
         let mine = |job: &ProxyJob| matches!(job, ProxyJob::Retime { clip, .. } if clip == id);
         if self.proxy_queue.iter().any(mine)
-            || self.proxy_running.as_ref().is_some_and(|run| mine(&run.job))
+            || self
+                .proxy_running
+                .as_ref()
+                .is_some_and(|run| mine(&run.job))
         {
             0.0
         } else {
@@ -2174,9 +2191,7 @@ impl Studio {
                                 ProxyJob::Retime { clip, .. } => clip.as_str().into(),
                                 ProxyJob::Media(_) => SharedString::new(),
                             });
-                            bar.set_progress(
-                                run.progress.load(Ordering::Relaxed) as f32 / 1000.0,
-                            );
+                            bar.set_progress(run.progress.load(Ordering::Relaxed) as f32 / 1000.0);
                         }
                         None => {
                             bar.set_media(-1);
@@ -5115,10 +5130,9 @@ impl Studio {
                 .as_ref()
                 .map(|set| set.duration as f32)
                 .unwrap_or(1.0),
-            anim_combo_loops: clip
-                .animation_combo
-                .as_ref()
-                .is_some_and(|set| puppetcat_project::animation::combo_cycle(&set.preset).is_some()),
+            anim_combo_loops: clip.animation_combo.as_ref().is_some_and(|set| {
+                puppetcat_project::animation::combo_cycle(&set.preset).is_some()
+            }),
             flip_h: clip.flip_h,
             flip_v: clip.flip_v,
             blend: puppetcat_core::Blend::ALL

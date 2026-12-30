@@ -366,7 +366,11 @@ pub fn make_proxy(
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let partial = file.with_extension("partial.mp4");
-    let fps = if video.frame_rate > PROXY_MAX_FPS + 0.5 { PROXY_MAX_FPS } else { video.frame_rate };
+    let fps = if video.frame_rate > PROXY_MAX_FPS + 0.5 {
+        PROXY_MAX_FPS
+    } else {
+        video.frame_rate
+    };
     let total = (summary.duration.unwrap_or(0.0) * fps.max(1.0)).max(1.0);
     progress.store(0, Ordering::Relaxed);
     let result = (|| -> Result<(), String> {
@@ -397,7 +401,10 @@ pub fn make_proxy(
             }
             encoder.write_frame(&frame).map_err(describe)?;
             written += 1.0;
-            progress.store(((written / total).min(1.0) * 1000.0) as u32, Ordering::Relaxed);
+            progress.store(
+                ((written / total).min(1.0) * 1000.0) as u32,
+                Ordering::Relaxed,
+            );
         }
         encoder.finish().map_err(describe)?;
         Ok(())
@@ -456,9 +463,7 @@ impl Retime {
             .map(|&(_, speed)| speed)
             .fold(self.speed, f64::max);
         let retimed = self.speed > 1.5 || !self.speed_curve.is_empty() || self.reverse;
-        retimed
-            && self.duration > 0.0
-            && heavy(self.width, self.height, frame_rate * peak.max(1.0))
+        retimed && self.duration > 0.0 && heavy(self.width, self.height, frame_rate * peak.max(1.0))
     }
 
     /// The cache name: the file's identity, as for its proxy, and every
@@ -597,7 +602,10 @@ pub fn make_retimed(
                 None => last.clone(),
             };
             let Some(picture) = picture else {
-                return Err(format!("{} has no picture at the clip's start", retime.read_from));
+                return Err(format!(
+                    "{} has no picture at the clip's start",
+                    retime.read_from
+                ));
             };
             encoder.write_frame(&picture).map_err(describe)?;
             last = Some(picture);
@@ -938,8 +946,8 @@ mod tests {
         // that slipped a frame against its original would show it.
         let film = scratch.join("film.mp4");
         let rate = FrameRate::new(Rational::from_int(60));
-        let mut encoder = Encoder::create(&film, 1280, 960, rate, &EncodeOptions::default())
-            .expect("encodes");
+        let mut encoder =
+            Encoder::create(&film, 1280, 960, rate, &EncodeOptions::default()).expect("encodes");
         for index in 0..120u32 {
             let mut frame = Frame::black(1280, 960);
             frame.fill([(index * 2) as u8, 40, 200, 255]);
@@ -953,13 +961,21 @@ mod tests {
         assert_eq!(existing_proxy(&film, &project), None);
 
         let progress = AtomicU32::new(0);
-        let made = make_proxy(&film, &project, &AtomicBool::new(false), &progress).expect("a proxy");
+        let made =
+            make_proxy(&film, &project, &AtomicBool::new(false), &progress).expect("a proxy");
         assert!(progress.load(Ordering::Relaxed) >= 990, "the bar ends full");
-        assert_eq!(existing_proxy(&film, &project).as_deref(), Some(made.as_str()));
+        assert_eq!(
+            existing_proxy(&film, &project).as_deref(),
+            Some(made.as_str())
+        );
         let small = probe(&made).expect("probes the proxy");
         let video = small.video.as_ref().expect("a picture");
         assert_eq!((video.width, video.height), (720, 540));
-        assert!((video.frame_rate - 30.0).abs() < 0.01, "proxy at {} fps", video.frame_rate);
+        assert!(
+            (video.frame_rate - 30.0).abs() < 0.01,
+            "proxy at {} fps",
+            video.frame_rate
+        );
         assert!(!needs_proxy(&small), "a proxy never wants one of its own");
 
         let pool = ReaderPool::new(64 * 1024 * 1024, 4);
@@ -994,11 +1010,21 @@ mod tests {
         assert!(retime.wanted(60.0), "3x of 1280x960 at 60 fps is heavy");
         let quicker = make_retimed(&retime, &project, &AtomicBool::new(false), &progress)
             .expect("a retimed proxy");
-        assert_eq!(existing_retimed(&retime, &project).as_deref(), Some(quicker.as_str()));
+        assert_eq!(
+            existing_retimed(&retime, &project).as_deref(),
+            Some(quicker.as_str())
+        );
         let fast = probe(&quicker).expect("probes it");
         let video = fast.video.as_ref().expect("a picture");
-        assert!((video.frame_rate - 30.0).abs() < 0.01, "retimed at {} fps", video.frame_rate);
-        assert!((fast.duration.unwrap_or(0.0) - 0.5).abs() < 0.05, "{fast:?}");
+        assert!(
+            (video.frame_rate - 30.0).abs() < 0.01,
+            "retimed at {} fps",
+            video.frame_rate
+        );
+        assert!(
+            (fast.duration.unwrap_or(0.0) - 0.5).abs() < 0.05,
+            "{fast:?}"
+        );
         for frame in 0..15 {
             let red = |path: &str, at: Rational| {
                 pool.frame_at(Path::new(path), at, 64, 48, false, None, None)
@@ -1015,7 +1041,10 @@ mod tests {
             );
         }
         // Retimed again, it is a different file.
-        let slower = Retime { speed: 2.0, ..retime.clone() };
+        let slower = Retime {
+            speed: 2.0,
+            ..retime.clone()
+        };
         assert_ne!(slower.key(), retime.key());
         assert_eq!(existing_retimed(&slower, &project), None);
 

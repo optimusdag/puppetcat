@@ -3186,7 +3186,10 @@ mod tests {
                 let bytes = preview_frame(&pool, &request).expect("previews");
                 let pixel = &bytes[centre..centre + 3];
                 if time < 1.0 {
-                    assert!(pixel[0] > 200 && pixel[1] < 60, "{still:?} at {time}: {pixel:?}");
+                    assert!(
+                        pixel[0] > 200 && pixel[1] < 60,
+                        "{still:?} at {time}: {pixel:?}"
+                    );
                 } else {
                     assert!(
                         pixel[1] > 200 && pixel[0] < 60,

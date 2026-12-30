@@ -321,9 +321,9 @@ pub fn animation_of(clip: &Clip) -> Option<Animation> {
     let mut combo: [Vec<Key>; 5] = Default::default();
 
     let lay = |slot: AnimationSlot,
-                   set: &Option<ClipAnimation>,
-                   other: &Option<ClipAnimation>,
-                   tracks: &mut [Vec<Key>; 5]| {
+               set: &Option<ClipAnimation>,
+               other: &Option<ClipAnimation>,
+               tracks: &mut [Vec<Key>; 5]| {
         let Some(set) = set else { return };
         let Some(shape) = shapes(slot).iter().find(|shape| shape.name == set.preset) else {
             return;
@@ -365,9 +365,24 @@ pub fn animation_of(clip: &Clip) -> Option<Animation> {
             }
         }
     };
-    lay(AnimationSlot::In, &clip.animation_in, &clip.animation_out, &mut ends);
-    lay(AnimationSlot::Out, &clip.animation_out, &clip.animation_in, &mut ends);
-    lay(AnimationSlot::Combo, &clip.animation_combo, &None, &mut combo);
+    lay(
+        AnimationSlot::In,
+        &clip.animation_in,
+        &clip.animation_out,
+        &mut ends,
+    );
+    lay(
+        AnimationSlot::Out,
+        &clip.animation_out,
+        &clip.animation_in,
+        &mut ends,
+    );
+    lay(
+        AnimationSlot::Combo,
+        &clip.animation_combo,
+        &None,
+        &mut combo,
+    );
     if ends.iter().chain(combo.iter()).all(Vec::is_empty) {
         return None;
     }
@@ -463,10 +478,7 @@ mod tests {
     }
 
     /// A clip `seconds` long with the given slots set.
-    fn animated(
-        seconds: f64,
-        slots: &[(AnimationSlot, &str, f64)],
-    ) -> (Editor, String) {
+    fn animated(seconds: f64, slots: &[(AnimationSlot, &str, f64)]) -> (Editor, String) {
         let mut editor = Editor::new();
         let id = editor
             .apply(Command::AddTextClip {
@@ -506,13 +518,19 @@ mod tests {
         let animation = animation_of(editor.project().active().clip(&id).unwrap()).unwrap();
         for second in 0..10 {
             let start = second as f64 / 10.0;
-            assert!((scale_at(&animation, start) - 1.0).abs() < 1e-9, "rest at {second}s");
+            assert!(
+                (scale_at(&animation, start) - 1.0).abs() < 1e-9,
+                "rest at {second}s"
+            );
             assert!(
                 (scale_at(&animation, start + 0.05) - 1.08).abs() < 1e-9,
                 "swell at {second}.5s"
             );
         }
-        assert!((scale_at(&animation, 1.0) - 1.0).abs() < 1e-9, "ends where it began");
+        assert!(
+            (scale_at(&animation, 1.0) - 1.0).abs() < 1e-9,
+            "ends where it began"
+        );
     }
 
     #[test]
@@ -542,7 +560,10 @@ mod tests {
         let at = |x| animation.transform_at(Default::default(), x);
         assert!((at(0.0).offset_x - 0.04).abs() < 1e-9);
         assert!((at(1.0).offset_x + 0.04).abs() < 1e-9);
-        assert!((at(0.5).scale - 1.1).abs() < 1e-9, "held in so no edge shows");
+        assert!(
+            (at(0.5).scale - 1.1).abs() < 1e-9,
+            "held in so no edge shows"
+        );
         assert_eq!(combo_cycle("Pan Left"), None);
         assert_eq!(combo_cycle("Pulse"), Some(1.0));
     }
